@@ -215,13 +215,8 @@ export default function HomeView({ user, onUpdateUser, onLogout }: Props) {
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
               <div style={{ display: "flex", alignItems: "center", gap: 7 }}>
                 <Users size={18} color="#39ff14" />
-                <div>
-                  <div style={{ fontSize: 14, fontWeight: 900, color: "#f8fafc" }}>
-                    ALL MEMBERS ({members.length})
-                  </div>
-                  <div style={{ fontSize: 10, color: "#94a3b8", fontWeight: 700 }}>
-                    Only Mod & Owner · Click any profile to view full lifetime history
-                  </div>
+                <div style={{ fontSize: 14, fontWeight: 900, color: "#f8fafc" }}>
+                  ALL MEMBERS ({members.length})
                 </div>
               </div>
               <span

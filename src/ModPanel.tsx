@@ -8,6 +8,7 @@ import {
   MessageSquare,
   Send,
   Shield,
+  ShieldAlert,
   Swords,
   Trash2,
   Users,
@@ -32,10 +33,13 @@ import { sendBroadcastNotification } from "./notificationService";
 import UserCoinAdjustCard from "./UserCoinAdjustCard";
 import UserWalletAdjustCard from "./UserWalletAdjustCard";
 import SupportInbox from "./SupportInbox";
+import MonitoringHistory from "./MonitoringHistory";
+import { fmtAuditDT, getCategoryStyle, humanizeAction } from "./historyPdf";
+import { approveTournament, getPrizeSplitsEntries, rejectTournament, type Tourney } from "./TourneyOps";
 import CallBar from "./CallBar";
 import RealtimeChatBox, { type MentionEntry } from "./RealtimeChatBox";
 
-type Tab = "support" | "room" | "matches" | "teams" | "history" | "admin";
+type Tab = "support" | "room" | "matches" | "teams" | "history" | "monitor" | "admin";
 type RoomOverlay = {
   kind: "match" | "team";
   id: string;
@@ -107,6 +111,7 @@ export default function ModPanel({
 
   const isOwner = role === "owner" || norm(user.email) === norm(OWNER_EMAIL);
   const effRole: StaffRole = isOwner ? "owner" : role;
+  const isModOrOwner = isOwner || effRole === "moderator";
   const actor = { email: user.email, name: user.name, role: effRole };
   const myKey = norm(user.email || user.username || user.name);
 
@@ -313,12 +318,15 @@ export default function ModPanel({
     setMsg("Telegram link ডিলিট হয়েছে।");
   };
 
+  const pendingTourneys = tournaments.filter((t) => t.approvalStatus === "pending" || t.status === "Pending");
+
   const tabItems: { key: Tab; label: string; icon: typeof Shield; badge?: number }[] = [
     { key: "support", label: "SUPPORT", icon: Headphones, badge: openTicketCount },
     { key: "room", label: "MOD ROOM", icon: MessageSquare },
-    { key: "matches", label: "MATCH", icon: Swords },
+    { key: "matches", label: "MATCH", icon: Swords, badge: isModOrOwner ? pendingTourneys.length : 0 },
     { key: "teams", label: "TEAM", icon: Users },
     { key: "history", label: "LOG", icon: Clock },
+    ...(isModOrOwner ? [{ key: "monitor" as Tab, label: "MONITOR", icon: ShieldAlert }] : []),
     { key: "admin", label: "ADMIN", icon: Shield },
   ];
 
@@ -338,8 +346,7 @@ export default function ModPanel({
               Role:{" "}
               <span style={{ color: roleColor(effRole), fontWeight: 900 }}>
                 {roleLabel(effRole)}
-              </span>{" "}
-              · Unified Support, Staff Room, Match & Controls
+              </span>
             </div>
           </div>
         </div>
@@ -446,7 +453,7 @@ export default function ModPanel({
                 isStaff
                 fullPage
                 mentionDirectory={staffDir}
-                quickReplies={["Call joining", "Check support", "Room ready", "Copy"]}
+                quickReplies={[]}
                 onAfterDelete={(m) => {
                   writeActivityHistory(actor, "STAFF", "MSG_DELETE", `${m.sender} (${m.mediaKind || "text"})`).catch(() => {});
                 }}
@@ -457,7 +464,78 @@ export default function ModPanel({
 
         {/* MATCHES HUB */}
         {tab === "matches" && (
-          <div className="guide-card" style={{ display: "grid", gap: 8 }}>
+          <div style={{ display: "grid", gap: 10 }}>
+            {isModOrOwner && pendingTourneys.length > 0 && (
+              <div
+                className="guide-card"
+                style={{
+                  display: "grid",
+                  gap: 7,
+                  background: "linear-gradient(155deg, rgba(250,204,21,0.12), rgba(15,23,42,0.94))",
+                  border: "1px solid rgba(250,204,21,0.45)",
+                }}
+              >
+                <div style={{ fontWeight: 900, fontSize: 12.5, color: "#fde047" }}>
+                  ⏳ PENDING APPROVALS ({pendingTourneys.length})
+                </div>
+                {pendingTourneys.map((pt) => {
+                  const tObj = { ...(pt as unknown as Tourney), id: Number(pt.id ?? pt.docId) };
+                  const splits = getPrizeSplitsEntries(tObj.prizeDistribution);
+                  return (
+                    <div
+                      key={String(pt.id ?? pt.docId)}
+                      style={{
+                        padding: "9px 10px",
+                        borderRadius: 11,
+                        background: "rgba(4,9,7,0.8)",
+                        border: "1px solid rgba(255,255,255,0.1)",
+                        display: "grid",
+                        gap: 5,
+                      }}
+                    >
+                      <div style={{ display: "flex", justifyContent: "space-between", gap: 6, flexWrap: "wrap" }}>
+                        <b style={{ fontSize: 12, color: "#f8fafc" }}>{tObj.title}</b>
+                        <span style={{ fontSize: 9.5, fontWeight: 800, color: "#fde047" }}>
+                          Tier {(pt as any).tier || "C"} • Pool {tObj.prize}
+                        </span>
+                      </div>
+                      <div style={{ fontSize: 10, color: "#94a3b8" }}>
+                        Host: <b style={{ color: "#e2e8f0" }}>{tObj.host}</b> • Fee ৳{tObj.fee} • {tObj.mode}
+                      </div>
+                      {splits.length > 0 && (
+                        <div style={{ display: "flex", gap: 3, flexWrap: "wrap" }}>
+                          {splits.map((s) => (
+                            <span key={s.rank} style={{ fontSize: 9, fontWeight: 800, padding: "1px 5px", borderRadius: 5, background: "rgba(250,204,21,0.12)", color: "#fde047" }}>
+                              #{s.rank} ৳{s.amount}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                      <div style={{ display: "flex", gap: 6 }}>
+                        <button
+                          type="button"
+                          className="button-submit"
+                          style={{ flex: 1, padding: "6px 10px", fontSize: 10.5 }}
+                          onClick={() => approveTournament(tObj, actor, setMsg)}
+                        >
+                          Approve &amp; Publish
+                        </button>
+                        <button
+                          type="button"
+                          className="logout-btn"
+                          style={{ padding: "6px 10px", fontSize: 10.5, color: "#f87171" }}
+                          onClick={() => rejectTournament(tObj, actor, setMsg)}
+                        >
+                          Reject
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
+            <div className="guide-card" style={{ display: "grid", gap: 8 }}>
             <div style={{ fontWeight: 900, fontSize: 13.5, color: "#6ee7b7" }}>
               MATCH ROOMS ({tournaments.length})
             </div>
@@ -508,6 +586,7 @@ export default function ModPanel({
                 );
               })
             )}
+            </div>
           </div>
         )}
 
@@ -570,31 +649,76 @@ export default function ModPanel({
           </div>
         )}
 
+        {/* MONITORING HISTORY (MOD & OWNER ONLY — All-in-One + PDF Export) */}
+        {tab === "monitor" && isModOrOwner && (
+          <MonitoringHistory viewerName={user.name} viewerRole={roleLabel(effRole)} />
+        )}
+
         {/* AUDIT HISTORY */}
         {tab === "history" && (
-          <div style={{ display: "grid", gap: 6, fontSize: 12 }}>
-            {historyList.map((h) => (
-              <div key={h.docId} className="guide-card" style={{ display: "grid", gap: 3 }}>
-                <div>
-                  <b style={{ color: "#6ee7b7" }}>{h.actorName || h.byName}</b> (
-                  {String(h.byRole || "").toUpperCase()}) —{" "}
-                  <b>
-                    [{h.section || h.eventType || "MOD"}] {h.action || h.eventType}
-                  </b>
-                </div>
-                {(h.detail || h.tourneyTitle) && <div>কাজ: {h.detail || h.tourneyTitle}</div>}
-                <div
-                  style={{
-                    fontSize: 10.5,
-                    color: "#94a3b8",
-                    borderTop: "1px solid rgba(255,255,255,0.08)",
-                    paddingTop: 2,
-                  }}
-                >
-                  Timeline: {fmtTime(h.at)}
-                </div>
+          <div style={{ display: "grid", gap: 9 }}>
+            {historyList.length === 0 ? (
+              <div className="guide-card" style={{ textAlign: "center", color: "#94a3b8", fontSize: 12, padding: 24 }}>
+                No audit records yet.
               </div>
-            ))}
+            ) : (
+              historyList.map((h, idx) => {
+                const sec = String(h.section || h.eventType || "MOD");
+                const act = String(h.action || h.eventType || "EVENT");
+                const st = getCategoryStyle(`${sec} ${act}`);
+                const detail = String(h.detail || h.tourneyTitle || h.prizePool || "").trim();
+                const actorName = String(h.actorName || h.byName || "Staff");
+                const actorRole = String(h.byRole || "staff").toUpperCase();
+                return (
+                  <div
+                    key={h.docId}
+                    style={{
+                      padding: "11px 13px",
+                      borderRadius: 14,
+                      background: "linear-gradient(160deg, rgba(13,22,18,0.96), rgba(7,12,14,0.98))",
+                      border: `1px solid ${st.bd}`,
+                      borderLeft: `3.5px solid ${st.fg}`,
+                      boxShadow: "0 6px 18px rgba(0,0,0,0.34)",
+                      display: "grid",
+                      gap: 6,
+                    }}
+                  >
+                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 8 }}>
+                      <div style={{ display: "grid", gap: 3, minWidth: 0, flex: 1 }}>
+                        <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                          <span style={{ fontSize: 9, fontWeight: 900, color: "#94a3b8" }}>#{idx + 1}</span>
+                          <span style={{ fontSize: 9, fontWeight: 900, padding: "2px 7px", borderRadius: 999, background: st.bg, border: `1px solid ${st.bd}`, color: st.fg }}>
+                            {sec.toUpperCase()}
+                          </span>
+                        </div>
+                        <b style={{ fontSize: 13, color: "#f8fafc", lineHeight: 1.3 }}>
+                          {humanizeAction(act)}
+                        </b>
+                      </div>
+                      {h.amount != null && (
+                        <span style={{ fontSize: 11.5, fontWeight: 900, padding: "3px 8px", borderRadius: 9, background: Number(h.amount) < 0 ? "rgba(239,68,68,0.16)" : "rgba(34,197,94,0.16)", color: Number(h.amount) < 0 ? "#fda4af" : "#4ade80", flexShrink: 0 }}>
+                          {Number(h.amount) >= 0 ? "+" : ""}৳{h.amount}
+                        </span>
+                      )}
+                    </div>
+
+                    {detail && (
+                      <div style={{ fontSize: 11.5, color: "#e2e8f0", lineHeight: 1.45, padding: "6px 9px", borderRadius: 9, background: "rgba(255,255,255,0.035)" }}>
+                        {detail}
+                      </div>
+                    )}
+
+                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 6, flexWrap: "wrap", fontSize: 10.2, color: "#94a3b8", borderTop: "1px solid rgba(255,255,255,0.07)", paddingTop: 5 }}>
+                      <span>
+                        By <b style={{ color: "#6ee7b7" }}>{actorName}</b>{" "}
+                        <span style={{ color: "#fde047", fontWeight: 800 }}>[{actorRole}]</span>
+                      </span>
+                      <span>{fmtAuditDT(Number(h.at) || 0)}</span>
+                    </div>
+                  </div>
+                );
+              })
+            )}
           </div>
         )}
 

@@ -6,10 +6,10 @@ type Msg = { id: string; sender: string; text?: string; img?: string; fileName?:
 type ChatProps = { tId: number; userName: string; canChat: boolean; isHost: boolean; chatOpen?: boolean; embedded?: boolean; avatar?: string; role?: string; roomId?: string; roomPass?: string; onCopy?: (lbl: string, v: string) => void };
 
 export function verifyHostPass(pin: string, setMsg: (m: string) => void) {
-  if (pin.trim() === "VINEXA-HOST-2026") return true;
-    setMsg("ভুল Host Pass! সঠিক পাস দিন।");
-      return false;
-      }
+  if (pin.trim() === "1436") return true;
+  setMsg("ভুল Host Pass! সঠিক পাস দিন।");
+  return false;
+}
 
       export function TourneyChat({ tId, userName, canChat, isHost, chatOpen = true, embedded = false, avatar = "", role = "user", roomId = "", roomPass = "", onCopy }: ChatProps) {
         const [open, setOpen] = useState(embedded); const [msgs, setMsgs] = useState<Msg[]>([]); const [text, setText] = useState("");

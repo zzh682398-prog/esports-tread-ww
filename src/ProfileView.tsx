@@ -397,13 +397,8 @@ export default function ProfileView({ user, onUpdateUser, onBack, onLogout }: Pr
             >
               <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
                 <Bell size={18} color="#fde047" />
-                <div>
-                  <div style={{ fontSize: 15, fontWeight: 900, color: "#f8fafc" }}>
-                    Notifications
-                  </div>
-                  <div style={{ fontSize: 10, color: "#94a3b8", fontWeight: 700 }}>
-                    Invites · Match Results · Polls · Offers · Redeem
-                  </div>
+                <div style={{ fontSize: 15, fontWeight: 900, color: "#f8fafc" }}>
+                  Notifications
                 </div>
               </div>
               <div style={{ display: "flex", alignItems: "center", gap: 6 }}>

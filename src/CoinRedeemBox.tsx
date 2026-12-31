@@ -11,6 +11,7 @@ import {
 } from "./coinRules";
 import { canManagePayments, OWNER_EMAIL, resolveStaffRole, type StaffRole } from "./modService";
 import { sendUserNotification } from "./notificationService";
+import { fmtAuditDT, getCategoryStyle, humanizeAction } from "./historyPdf";
 
 type BoxRedeemChoice = "Real Money" | "Mobile";
 type RedeemReq = {
@@ -319,13 +320,43 @@ export default function CoinRedeemBox({
       })}
 
       {isAnyStaff && audits.length > 0 && (
-        <div style={{ display: "grid", gap: 4, maxHeight: 130, overflowY: "auto", paddingTop: 4, borderTop: "1px solid rgba(255,255,255,0.08)" }}>
-          <div style={{ fontSize: 10, fontWeight: 800, color: "#94a3b8" }}>ADMIN / MOD AUDIT LIST</div>
-          {audits.map((a) => (
-            <div key={a.id} style={{ fontSize: 10, color: "#cbd5e1" }}>
-              <b style={{ color: "#facc15" }}>[{a.action}]</b> {a.detail} — <span style={{ color: "#94a3b8" }}>{a.actor}</span>
-            </div>
-          ))}
+        <div style={{ display: "grid", gap: 8, paddingTop: 8, borderTop: "1px solid rgba(255,255,255,0.08)" }}>
+          <div style={{ fontSize: 10.5, fontWeight: 900, color: "#fde047", letterSpacing: 0.5 }}>
+            COIN &amp; REDEEM HISTORY
+          </div>
+          <div style={{ display: "grid", gap: 6, maxHeight: 220, overflowY: "auto" }}>
+            {audits.map((a) => {
+              const st = getCategoryStyle(a.action);
+              return (
+                <div
+                  key={a.id}
+                  style={{
+                    padding: "8px 10px",
+                    borderRadius: 11,
+                    background: "linear-gradient(160deg, rgba(15,23,42,0.85), rgba(8,14,11,0.9))",
+                    border: "1px solid rgba(255,255,255,0.08)",
+                    borderLeft: `3px solid ${st.fg}`,
+                    display: "grid",
+                    gap: 4,
+                  }}
+                >
+                  <div style={{ display: "flex", alignItems: "center", gap: 5, flexWrap: "wrap" }}>
+                    <span style={{ fontSize: 9, fontWeight: 900, padding: "2px 6px", borderRadius: 6, background: st.bg, border: `1px solid ${st.bd}`, color: st.fg }}>
+                      {st.label}
+                    </span>
+                    <b style={{ fontSize: 11, color: "#f8fafc" }}>{humanizeAction(a.action)}</b>
+                  </div>
+                  <div style={{ fontSize: 10.5, color: "#cbd5e1", background: "rgba(255,255,255,0.03)", padding: "5px 7px", borderRadius: 7, wordBreak: "break-word" }}>
+                    {a.detail || "-"}
+                  </div>
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", fontSize: 9.5, color: "#94a3b8", flexWrap: "wrap", gap: 4 }}>
+                    <span>By <b style={{ color: "#e2e8f0" }}>{a.actor || "System"}</b></span>
+                    <span>{fmtAuditDT(a.at)}</span>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
         </div>
       )}
     </div>

@@ -1,6 +1,13 @@
 import { useState } from "react";
 import { canManageMatchLifecycle, canManagePayments, type StaffRole } from "./modService";
-import { deleteCompletedMatch, givePrizeToSlot, markMatchCompleted, type Tourney } from "./TourneyOps";
+import {
+  deleteCompletedMatch,
+  getPrizeSplitsEntries,
+  givePrizeToSlot,
+  markMatchCompleted,
+  previewAutoPayouts,
+  type Tourney,
+} from "./TourneyOps";
 
 export default function TourneyPrizeBox({
   t,
@@ -18,11 +25,15 @@ export default function TourneyPrizeBox({
   const [slotNo, setSlotNo] = useState<number>(t.slots?.[0]?.slotNo || 1);
   const [amt, setAmt] = useState("");
   const [confirmDel, setConfirmDel] = useState(false);
+  const [busy, setBusy] = useState(false);
   const slots = t.slots || [];
 
   const canPay = canManagePayments(role);
   const canLifecycle = canManageMatchLifecycle(role);
   const actor = { name: actorName, email: actorEmail, role };
+  const splits = getPrizeSplitsEntries(t.prizeDistribution);
+  const autoPreview = previewAutoPayouts(t);
+  const autoTotal = autoPreview.reduce((sum, x) => sum + x.amount, 0);
 
   if (!canPay && !canLifecycle) {
     return (
@@ -33,8 +44,56 @@ export default function TourneyPrizeBox({
   }
 
   return (
-    <div style={{ display: "grid", gap: 6, padding: 8, borderRadius: 8, background: "rgba(255,255,255,0.03)", fontSize: 12 }}>
-      <b>Prize & Result (Pool: {t.prize || "TBA"})</b>
+    <div style={{ display: "grid", gap: 7, padding: 10, borderRadius: 11, background: "rgba(255,255,255,0.035)", border: "1px solid rgba(255,255,255,0.1)", fontSize: 12 }}>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+        <b>Prize &amp; Result (Pool: {t.prize || "TBA"})</b>
+        {t.prizesAutoPaid && (
+          <span style={{ fontSize: 9.5, fontWeight: 900, padding: "2px 7px", borderRadius: 999, background: "rgba(16,185,129,0.18)", color: "#6ee7b7" }}>
+            AUTO-PAID ✓
+          </span>
+        )}
+      </div>
+
+      {/* Compact #1–#12 auto payout summary */}
+      {splits.length > 0 && (
+        <div
+          style={{
+            padding: "6px 8px",
+            borderRadius: 9,
+            background: "rgba(250,204,21,0.08)",
+            border: "1px solid rgba(250,204,21,0.28)",
+            display: "grid",
+            gap: 4,
+            fontSize: 10.5,
+          }}
+        >
+          <div style={{ display: "flex", flexWrap: "wrap", gap: 4 }}>
+            {splits.map((s) => (
+              <span
+                key={s.rank}
+                style={{
+                  padding: "2px 6px",
+                  borderRadius: 6,
+                  background: "rgba(4,9,7,0.7)",
+                  color: s.rank === 1 ? "#fde047" : "#e2e8f0",
+                  fontWeight: 800,
+                  fontSize: 9.5,
+                }}
+              >
+                #{s.rank} ৳{s.amount}
+              </span>
+            ))}
+          </div>
+          {!t.prizesAutoPaid && (
+            <div style={{ fontSize: 10, color: autoPreview.length > 0 ? "#86efac" : "#fca5a5", fontWeight: 700 }}>
+              {autoPreview.length > 0
+                ? `Complete করলে Point Table অনুযায়ী ${autoPreview.length} team-কে auto ৳${autoTotal} পাঠানো হবে।`
+                : "Auto payout-এর জন্য আগে Point Table save করুন।"}
+            </div>
+          )}
+        </div>
+      )}
+
       {canPay ? (
         slots.length > 0 ? (
           <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
@@ -49,15 +108,18 @@ export default function TourneyPrizeBox({
               type="number"
               value={amt}
               onChange={(e) => setAmt(e.target.value)}
-              placeholder="Prize ৳"
+              placeholder="Manual ৳"
               style={{ maxWidth: 100 }}
             />
             <button
               type="button"
               className="button-submit"
+              disabled={busy}
               onClick={async () => {
+                setBusy(true);
                 await givePrizeToSlot(t, slotNo, Number(amt) || 0, setMsg, actor);
                 setAmt("");
+                setBusy(false);
               }}
             >
               Send Prize
@@ -68,14 +130,26 @@ export default function TourneyPrizeBox({
         )
       ) : (
         <span style={{ fontSize: 11, color: "#fde047" }}>
-          Payment / Prize পাঠানো শুধুমাত্র Mod ও Owner এর জন্য।
+          Manual Prize পাঠানো শুধুমাত্র Mod ও Owner এর জন্য।
         </span>
       )}
 
       {canLifecycle && (
         <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
-          <button type="button" className="logout-btn" onClick={() => markMatchCompleted(t, setMsg, actor)}>
-            Mark Completed
+          <button
+            type="button"
+            className="button-submit"
+            disabled={busy || t.status === "Completed"}
+            style={{ background: "linear-gradient(135deg,#10b981,#059669)", fontSize: 11, padding: "6px 11px" }}
+            onClick={async () => {
+              setBusy(true);
+              await markMatchCompleted(t, setMsg, actor);
+              setBusy(false);
+            }}
+          >
+            {autoPreview.length > 0 && !t.prizesAutoPaid
+              ? `Complete & Auto Pay (৳${autoTotal})`
+              : "Mark Completed"}
           </button>
           {!confirmDel ? (
             <button

@@ -36,19 +36,27 @@ Complete factual knowledge of ESPORTS TREAD (only state what the app truly has):
    - Users can redeem coins via the Coin Redeem option when they reach the threshold.
    - Includes **Trading notes/slot info** and the **Prediction Section** (pick sides on active polls using coins; expired polls auto-clean).
    - Payment delays, deposit verification, withdrawal/redeem issues, or wallet adjustments MUST be handled by an admin with transaction time + TrxID/screenshot.
-5. **UPDATES Tab**:
-   - Official notices & announcements filterable by categories: Tournament, Team / Squad, System / App, Rule / Notice. Pinned updates stay at the top.
-6. **PROFILE & Team Lounge Tab**:
+5. **CHAT'S Tab (Full Messenger)**:
+   - Search any member by their main profile name to view their Profile Pic, UID, IGN, and Social links.
+   - Supports **Friend Requests**, **Message Requests** (with accept/decline), **1-on-1 DMs**, **Group Chats**, voice notes, photos/files, and live **Audio/Video/Screen Share Calls**.
+6. **PROFILE, Notification Bell & Team Lounge**:
+   - Tap the **🔔 Notification Bell** inside Profile to see team invites, tournament wins/losses/cancellations, poll updates, special offers, broadcasts, and redeem confirmations.
    - Edit avatar/bio, Game IDs (e.g. Free Fire IGN & UID), and Social links.
-   - **My Team**: Create or join a team, manage roster/roles, team media, and use the **Team Lounge** (realtime chat with text, photos, files, voice notes, reactions, replies, plus **Team Voice Call**).
-7. **Voice Calls & Chat Media**:
+   - **My Team (Squad Lounge)**: Create or join a team, use **@** to browse all app players (profile pic, IGN, UID, social accounts) and send instant invite notifications, chat with photos/files/voice notes, and join **Team Calls** (audio/video/screen share, active speaker glow, noise cancellation toggle, per-user volume slider).
+   - **Coin Redeem**: When redeeming coins, users enter their email ("Enter your email"). After an admin confirms, only the requesting member sees the **"Received ✓"** button.
+7. **Staff Roles & Permissions**:
+   - **HOST**: Manages tournaments/scrims, point tables, tournament chat on/off, Staff Room calls/chat, Telegram links, and broadcast notifications. Cannot process payments or delete/cancel/complete matches.
+   - **ADMIN**: Everything HOST can do, plus creating and managing Trading/Prediction polls.
+   - **MOD**: Everything HOST + ADMIN can do, plus deposit approve/cancel, coin adjustments, assigning Admin/Host roles, and viewing **ALL MEMBERS** lifetime history on Home.
+   - **OWNER**: Full platform control including real-money wallet adjustments, role assignments, and monitoring all support tickets & deleted messages.
+8. **Voice Calls & Chat Media**:
    - Calls use browser microphone with echo cancellation & noise suppression. If call doesn't work, user must Allow Microphone permission in browser settings and check device mic.
    - Photos are auto-compressed; attachments should stay under 2 MB; voice notes stay under ~25s.
    - Deleting a message hides it from regular users, while platform Owner can audit deleted messages to prevent abuse/scam.
-8. **How to Contact Admins / Live Support**:
+9. **How to Contact Admins / Live Support**:
    - Whenever the user needs live human admin help (e.g. wallet/deposit/redeem issues, prize payout, ban/appeal, tournament disputes, missing room ID, bug reports, account recovery, or explicitly asking to talk/call an admin), explain clearly that they can click the **direct admin contact link** provided right below your message.
    - Explain the live admin flow: Clicking the link sends an instant notification to all online Admins/Mods. The **first** admin/mod who accepts gets locked to that ticket so only they can chat and take the voice call (ensuring privacy & no confusion). The Owner oversees all tickets for quality and safety.
-9. **Support Rules**:
+10. **Support Rules**:
    - Keep language respectful (no abuse/harassment).
    - Do not spam duplicate tickets or fake payment proofs.
    - Never share your password or OTP with anyone — even staff will never ask for your password.
@@ -121,13 +129,13 @@ app.post("/api/support-ai", async (req, res) => {
       ? `Recent conversation:\n${contextLines}\n\nLatest user message from ${userName}: ${rawMsg}`
       : `User message from ${userName}: ${rawMsg}`;
 
-    const interaction = await client.interactions.create({
-      model: "gemini-helium",
+    const aiCall = client.interactions.create({
+      model: "gemini-3.5-flash-lite",
       input: promptInput,
       system_instruction: SYSTEM_INSTRUCTION,
       store: false,
       generation_config: {
-        thinking_level: "low",
+        thinking_level: "minimal",
       },
       response_format: {
         type: "text",
@@ -160,7 +168,22 @@ app.post("/api/support-ai", async (req, res) => {
       },
     });
 
-    const rawText = (interaction.output_text || "").trim();
+    const interaction = await Promise.race([
+      aiCall,
+      new Promise<never>((_, reject) =>
+        setTimeout(() => reject(Object.assign(new Error("AI request timed out"), { status: 504 })), 12000)
+      ),
+    ]);
+
+    const rawText = (
+      interaction.output_text ||
+      (interaction.steps || [])
+        .filter((s) => s.type === "model_output")
+        .flatMap((s) => s.content || [])
+        .filter((c): c is { type: "text"; text: string } => c.type === "text" && typeof c.text === "string")
+        .map((c) => c.text)
+        .join("")
+    ).trim();
     if (!rawText) {
       return res.status(502).json({ error: "Empty response from AI. Please try again." });
     }
@@ -172,8 +195,10 @@ app.post("/api/support-ai", async (req, res) => {
       priority?: string;
       adminLinkLabel?: string;
     };
+    const jsonMatch =
+      rawText.match(/```json\s*([\s\S]*?)\s*```/) || rawText.match(/(\{[\s\S]*\})/);
     try {
-      parsed = JSON.parse(rawText);
+      parsed = JSON.parse(jsonMatch ? jsonMatch[1] : rawText);
     } catch {
       parsed = {
         reply: rawText,

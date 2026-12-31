@@ -10,9 +10,16 @@ import {
   writeActivityHistory,
   type StaffRole,
 } from "./modService";
-import { cancelWholeMatch, refundOneSlot, reqCancelSlot, type Tourney } from "./TourneyOps";
+import {
+  cancelWholeMatch,
+  getPrizeSplitsEntries,
+  refundOneSlot,
+  reqCancelSlot,
+  type Tourney,
+} from "./TourneyOps";
 
-type Tier = "S" | "A" | "B" | "C";
+import { TIERS, TIER_THEME, type Tier } from "./tierTheme";
+
 type TieredTourney = Tourney & { tier?: Tier; tgLink?: string };
 type Props = {
   t: TieredTourney;
@@ -26,12 +33,7 @@ type Props = {
   onOpenChat?: (t: TieredTourney) => void;
 };
 
-const TS: Record<Tier, { fg: string; bg: string; bd: string }> = {
-  S: { fg: "#fde047", bg: "rgba(250,204,21,0.16)", bd: "rgba(250,204,21,0.65)" },
-  A: { fg: "#fb7185", bg: "rgba(244,63,94,0.16)", bd: "rgba(244,63,94,0.65)" },
-  B: { fg: "#38bdf8", bg: "rgba(56,189,248,0.16)", bd: "rgba(56,189,248,0.65)" },
-  C: { fg: "#c084fc", bg: "rgba(192,132,252,0.16)", bd: "rgba(192,132,252,0.65)" },
-};
+const TS = TIER_THEME;
 
 const normTg = (v?: string) => {
   const r = (v || "").trim().replace(/\s+/g, "");
@@ -59,6 +61,7 @@ export default function TourneyItem({
 }: Props) {
   const [role, setRole] = useState<StaffRole>("user");
   const [showSlots, setShowSlots] = useState(false);
+  const [showPrizes, setShowPrizes] = useState(false);
   const [showMenu, setShowMenu] = useState(false);
   const [editMode, setEditMode] = useState<"none" | "room" | "match" | "tg">("none");
   const [rDraft, setRDraft] = useState({ roomId: t.roomId || "", roomPass: t.roomPass || "" });
@@ -70,6 +73,7 @@ export default function TourneyItem({
     prize: t.prize,
     maxSlots: String(t.maxSlots),
     time: t.time,
+    tier: (t.tier || "C") as Tier,
   });
 
   useEffect(() => {
@@ -109,6 +113,7 @@ export default function TourneyItem({
         prize: t.prize,
         maxSlots: String(t.maxSlots),
         time: t.time,
+        tier: (t.tier || "C") as Tier,
       });
   };
 
@@ -140,9 +145,10 @@ export default function TourneyItem({
         prize: mDraft.prize.trim() || "TBA",
         maxSlots: Math.max(2, Number(mDraft.maxSlots) || 12),
         time: mDraft.time.trim() || t.time,
+        tier: mDraft.tier,
       };
       await setDoc(doc(db, "tournaments", String(t.id)), p, { merge: true });
-      await writeActivityHistory(actor, "TOURNEY", "MATCH_EDIT", `${p.title} (৳${p.fee})`, {
+      await writeActivityHistory(actor, "TOURNEY", "MATCH_EDIT", `${p.title} (Tier ${p.tier} • ৳${p.fee})`, {
         tourneyTitle: p.title,
       });
     }
@@ -169,10 +175,11 @@ export default function TourneyItem({
         position: "relative",
         display: "grid",
         gap: 8,
-        padding: 12,
-        borderRadius: 14,
-        background: "linear-gradient(160deg,#0f1813,#090e0b)",
-        border: "1px solid rgba(57,255,20,0.28)",
+        padding: 13,
+        borderRadius: 16,
+        background: ts.cardBg,
+        border: `1px solid ${ts.bd}`,
+        boxShadow: `${ts.glow}, 0 8px 22px rgba(0,0,0,0.42)`,
       }}
     >
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 8 }}>
@@ -249,16 +256,18 @@ export default function TourneyItem({
         <span
           style={{
             flexShrink: 0,
-            padding: "3px 9px",
+            padding: "4px 11px",
             borderRadius: 999,
             background: ts.bg,
-            border: `1px solid ${ts.bd}`,
+            border: `1.5px solid ${ts.accent}`,
             color: ts.fg,
-            fontSize: 10,
+            boxShadow: ts.glow,
+            fontSize: 10.5,
             fontWeight: 900,
+            letterSpacing: "0.05em",
           }}
         >
-          ★ TIER {tier}
+          ★ {ts.label}
         </span>
       </div>
 
@@ -303,6 +312,50 @@ export default function TourneyItem({
           </div>
         </div>
       </div>
+
+      {(() => {
+        const splits = getPrizeSplitsEntries(t.prizeDistribution);
+        if (splits.length === 0) return null;
+        const preview = showPrizes ? splits : splits.slice(0, 4);
+        return (
+          <div style={{ display: "flex", alignItems: "center", gap: 4, flexWrap: "wrap" }}>
+            {preview.map((s) => (
+              <span
+                key={s.rank}
+                style={{
+                  fontSize: 9.5,
+                  fontWeight: 800,
+                  padding: "2px 6px",
+                  borderRadius: 6,
+                  background: s.rank === 1 ? "rgba(250,204,21,0.16)" : "rgba(255,255,255,0.05)",
+                  border: `1px solid ${s.rank === 1 ? "rgba(250,204,21,0.4)" : "rgba(255,255,255,0.1)"}`,
+                  color: s.rank === 1 ? "#fde047" : "#e2e8f0",
+                }}
+              >
+                #{s.rank} ৳{s.amount}
+              </span>
+            ))}
+            {splits.length > 4 && (
+              <button
+                type="button"
+                onClick={() => setShowPrizes((v) => !v)}
+                style={{
+                  background: "rgba(250,204,21,0.1)",
+                  border: "1px solid rgba(250,204,21,0.28)",
+                  color: "#fde047",
+                  fontSize: 9,
+                  fontWeight: 800,
+                  padding: "2px 6px",
+                  borderRadius: 6,
+                  cursor: "pointer",
+                }}
+              >
+                {showPrizes ? "Less" : `+${splits.length - 4} more`}
+              </button>
+            )}
+          </div>
+        );
+      })()}
 
       <div style={{ display: "grid", gridTemplateColumns: "1.1fr 0.9fr 1fr", gap: 6, position: "relative" }}>
         <button
@@ -499,9 +552,37 @@ export default function TourneyItem({
         </div>
       )}
       {canHost && editMode === "match" && (
-        <div style={{ display: "grid", gap: 6 }}>
+        <div style={{ display: "grid", gap: 7, padding: 9, borderRadius: 12, background: "rgba(0,0,0,0.3)", border: "1px solid rgba(255,255,255,0.1)" }}>
           <input value={mDraft.title} onChange={(e) => setMDraft({ ...mDraft, title: e.target.value })} placeholder="Title" />
           <input value={mDraft.time} onChange={(e) => setMDraft({ ...mDraft, time: e.target.value })} placeholder="Time" />
+          <div style={{ display: "grid", gap: 4 }}>
+            <span style={{ fontSize: 10, fontWeight: 800, color: "#94a3b8" }}>TIER</span>
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: 5 }}>
+              {TIERS.map((x) => {
+                const tv = TIER_THEME[x];
+                const act = mDraft.tier === x;
+                return (
+                  <button
+                    key={x}
+                    type="button"
+                    onClick={() => setMDraft({ ...mDraft, tier: x })}
+                    style={{
+                      padding: "6px 4px",
+                      borderRadius: 9,
+                      border: `1.5px solid ${act ? tv.accent : "rgba(255,255,255,0.14)"}`,
+                      background: act ? tv.bg : "rgba(255,255,255,0.04)",
+                      color: act ? tv.fg : "#cbd5e1",
+                      fontSize: 11,
+                      fontWeight: 900,
+                      cursor: "pointer",
+                    }}
+                  >
+                    ★ {x}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
           <button type="button" className="button-submit" onClick={() => save("match")}>
             Save Match
           </button>

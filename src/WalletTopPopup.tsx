@@ -4,6 +4,7 @@ import { db } from "./firebase";
 import { OWNER_EMAIL, resolveStaffRole, type StaffRole } from "./modService";
 import UserWalletAdjustCard from "./UserWalletAdjustCard";
 import { MethodLogo, MIN_DEPOSIT, MIN_WITHDRAW, WALLET_RULES, type PayMethod, type TxStatus } from "./walletRules";
+import { fmtAuditDT, getCategoryStyle, humanizeAction } from "./historyPdf";
 
 type WalletUser = { name: string; username?: string; email?: string; isAdmin?: boolean };
 type TxDoc = { id: string; kind: "Deposit" | "Withdraw"; method: PayMethod; amount: number; refOrPhone: string; userKey: string; userName: string; status: TxStatus; at: number };
@@ -123,7 +124,82 @@ export default function WalletTopPopup({ user, onInfo }: { user: WalletUser; onI
                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     {tab === "deposit" && <div style={{ display: "grid", gap: 8, padding: 12, borderRadius: 14, background: "rgba(255,255,255,0.025)" }}><div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 6 }}>{(["bKash", "Nagad"] as PayMethod[]).map((m) => <button key={m} type="button" onClick={() => setMethod(m)} style={{ padding: 8, borderRadius: 10, border: method === m ? "1.5px solid #39ff14" : "1px solid rgba(255,255,255,0.12)", background: "#090f0c", display: "flex", justifyContent: "center" }}><MethodLogo method={m} /></button>)}</div><div style={{ display: "grid", gridTemplateColumns: "repeat(4,1fr)", gap: 6 }}>{[100, 250, 500, 1000].map((v) => <button key={v} type="button" onClick={() => setAmt(String(v))} style={{ padding: 6, borderRadius: 8, border: "1px solid rgba(57,255,20,0.25)", background: "rgba(57,255,20,0.07)", color: "#86efac", fontWeight: 800, fontSize: 11 }}>৳{v}</button>)}</div><input type="number" value={amt} onChange={(e) => setAmt(e.target.value)} placeholder={`Min ৳${MIN_DEPOSIT}`} style={inp} />{confirmDep === null ? <button type="button" onClick={() => Number(amt) >= MIN_DEPOSIT ? setConfirmDep(Number(amt)) : onInfo(`Min ৳${MIN_DEPOSIT}`)} style={{ padding: 11, borderRadius: 11, border: "none", background: "linear-gradient(135deg,#39ff14,#16a34a)", color: "#040906", fontWeight: 900 }}>Proceed Deposit</button> : <div style={{ display: "grid", gap: 7, padding: 10, borderRadius: 10, background: "#09120e", border: "1px solid #39ff14" }}><div style={{ fontSize: 12, color: "#f8fafc" }}>Confirm ৳{confirmDep} via {method}?</div><input value={trx} onChange={(e) => setTrx(e.target.value)} placeholder="Transaction ID" style={inp} /><div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 6 }}><button type="button" disabled={busy} onClick={sendDeposit} style={{ padding: 9, borderRadius: 8, border: "none", background: "#39ff14", color: "#040906", fontWeight: 900 }}>Submit</button><button type="button" onClick={() => setConfirmDep(null)} style={{ padding: 9, borderRadius: 8, border: "1px solid rgba(255,255,255,0.2)", background: "none", color: "#e2e8f0" }}>Cancel</button></div></div>}</div>}
                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             {tab === "withdraw" && <div style={{ display: "grid", gap: 8, padding: 12, borderRadius: 14, background: "rgba(255,255,255,0.025)" }}><div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 6 }}>{(["bKash", "Nagad"] as PayMethod[]).map((m) => <button key={m} type="button" onClick={() => setMethod(m)} style={{ padding: 8, borderRadius: 10, border: method === m ? "1.5px solid #39ff14" : "1px solid rgba(255,255,255,0.12)", background: "#090f0c", display: "flex", justifyContent: "center" }}><MethodLogo method={m} /></button>)}</div><input type="number" value={amt} onChange={(e) => setAmt(e.target.value)} placeholder={`Min ৳${MIN_WITHDRAW}`} style={inp} /><input value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="Your Number" style={inp} /><button type="button" disabled={busy} onClick={sendWithdraw} style={{ padding: 11, borderRadius: 11, border: "none", background: "linear-gradient(135deg,#38bdf8,#0284c7)", color: "#041017", fontWeight: 900 }}>Submit Withdraw</button></div>}
                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     {tab === "rules" && <div style={{ display: "grid", gap: 7, padding: 12, borderRadius: 14, background: "rgba(255,255,255,0.025)", fontSize: 12, color: "#e2e8f0" }}>{WALLET_RULES.map((r, i) => <div key={i}><b style={{ color: "#39ff14" }}>{i + 1}.</b> {r}</div>)}</div>}
-                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            {tab === "history" && <div style={{ display: "grid", gap: 6, maxHeight: 280, overflowY: "auto", fontSize: 12 }}>{txs.map((x) => <div key={x.id} style={{ padding: 9, borderRadius: 10, background: "rgba(255,255,255,0.035)", display: "flex", justifyContent: "space-between", alignItems: "center", gap: 6 }}><div><b>{x.kind}</b> • {x.method} <b>৳{x.amount}</b> ({x.refOrPhone})<div style={{ fontSize: 10, color: "#94a3b8" }}>{x.userName} • {x.status}</div></div>{isStaff && x.status === "Pending" && <div style={{ display: "flex", gap: 4 }}><button type="button" disabled={busy} onClick={() => decideTx(x, "Approved")} style={{ padding: "5px 9px", borderRadius: 7, border: "none", background: "#22c55e", color: "#000", fontWeight: 800, fontSize: 11 }}>Approve</button><button type="button" disabled={busy} onClick={() => decideTx(x, "Rejected")} style={{ padding: "5px 9px", borderRadius: 7, border: "none", background: "#ef4444", color: "#fff", fontWeight: 800, fontSize: 11 }}>Reject</button></div>}</div>)}{isStaff && logs.map((l) => <div key={l.id} style={{ padding: 8, borderRadius: 9, background: "rgba(57,255,20,0.06)", fontSize: 11 }}><b style={{ color: "#39ff14" }}>[{l.action}]</b> {l.detail} ({l.actor})</div>)}</div>}
+{tab === "history" && (
+  <div style={{ display: "grid", gap: 8, maxHeight: 340, overflowY: "auto" }}>
+    {txs.map((x) => {
+      const col = x.status === "Approved" ? "#4ade80" : x.status === "Rejected" ? "#f87171" : "#facc15";
+      return (
+        <div
+          key={x.id}
+          style={{
+            padding: "10px 11px",
+            borderRadius: 12,
+            background: "linear-gradient(160deg, rgba(13,22,18,0.96), rgba(7,12,14,0.98))",
+            border: `1px solid ${col}44`,
+            borderLeft: `3px solid ${col}`,
+            display: "grid",
+            gap: 5,
+            fontSize: 11.5,
+          }}
+        >
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 6 }}>
+            <div style={{ display: "flex", alignItems: "center", gap: 5, flexWrap: "wrap" }}>
+              <b style={{ color: "#f8fafc" }}>{x.kind} · {x.method}</b>
+              <span style={{ fontSize: 9, fontWeight: 900, padding: "1px 6px", borderRadius: 999, background: `${col}22`, color: col }}>
+                {x.status.toUpperCase()}
+              </span>
+            </div>
+            <b style={{ color: x.kind === "Deposit" ? "#4ade80" : "#7dd3fc" }}>৳{x.amount}</b>
+          </div>
+          <div style={{ fontSize: 10.5, color: "#cbd5e1" }}>
+            {x.userName} · Ref/No: <b style={{ color: "#f8fafc" }}>{x.refOrPhone}</b>
+          </div>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 6, fontSize: 9.5, color: "#94a3b8" }}>
+            <span>{fmtAuditDT(x.at)}</span>
+            {isStaff && x.status === "Pending" && (
+              <div style={{ display: "flex", gap: 4 }}>
+                <button type="button" disabled={busy} onClick={() => decideTx(x, "Approved")} style={{ padding: "4px 9px", borderRadius: 7, border: "none", background: "#22c55e", color: "#000", fontWeight: 800, fontSize: 10 }}>Approve</button>
+                <button type="button" disabled={busy} onClick={() => decideTx(x, "Rejected")} style={{ padding: "4px 9px", borderRadius: 7, border: "none", background: "#ef4444", color: "#fff", fontWeight: 800, fontSize: 10 }}>Reject</button>
+              </div>
+            )}
+          </div>
+        </div>
+      );
+    })}
+    {isStaff && logs.map((l) => {
+      const st = getCategoryStyle(l.action);
+      return (
+        <div
+          key={l.id}
+          style={{
+            padding: "9px 11px",
+            borderRadius: 12,
+            background: "rgba(10,18,15,0.92)",
+            border: `1px solid ${st.bd}`,
+            borderLeft: `3px solid ${st.fg}`,
+            display: "grid",
+            gap: 4,
+            fontSize: 11,
+          }}
+        >
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 6 }}>
+            <span style={{ fontSize: 8.5, fontWeight: 900, padding: "1px 6px", borderRadius: 999, background: st.bg, color: st.fg }}>
+              {humanizeAction(l.action)}
+            </span>
+            <span style={{ fontSize: 9.5, color: "#94a3b8" }}>{fmtAuditDT(l.at)}</span>
+          </div>
+          <div style={{ color: "#e2e8f0" }}>{l.detail}</div>
+          <div style={{ fontSize: 9.5, color: "#6ee7b7", fontWeight: 700 }}>By: {l.actor}</div>
+        </div>
+      );
+    })}
+    {txs.length === 0 && (!isStaff || logs.length === 0) && (
+      <div style={{ textAlign: "center", color: "#94a3b8", fontSize: 11.5, padding: 18 }}>
+        No wallet history yet.
+      </div>
+    )}
+  </div>
+)}
                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     {canAdjustMoney && <UserWalletAdjustCard user={user} onDone={onInfo} />}
                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           </div>
                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               </div>}

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   addDoc,
   collection,
@@ -44,6 +44,7 @@ export default function SupportInbox({
   const [notice, setNotice] = useState("");
   const [busyId, setBusyId] = useState("");
   const [ownerReplyMode, setOwnerReplyMode] = useState(false);
+  const handledInitialRef = useRef("");
 
   const myEmail = norm(user.email);
   const isOwner = role === "owner" || myEmail === norm(OWNER_EMAIL);
@@ -71,9 +72,14 @@ export default function SupportInbox({
   }, []);
 
   useEffect(() => {
-    if (!initialTicketId || tickets.length === 0) return;
+    if (!initialTicketId) {
+      handledInitialRef.current = "";
+      return;
+    }
+    if (handledInitialRef.current === initialTicketId || tickets.length === 0) return;
     const found = tickets.find((t) => t.id === initialTicketId);
     if (found) {
+      handledInitialRef.current = initialTicketId;
       const canOpen =
         isOwner ||
         found.status === "open" ||
@@ -81,6 +87,8 @@ export default function SupportInbox({
       if (canOpen) {
         setSelectedId(found.id);
         setOwnerReplyMode(false);
+      } else {
+        setNotice(`এই টিকিটটি ${found.assignedName || "অন্য একজন অ্যাডমিন"}-এর কাছে লক করা আছে।`);
       }
       onClearInitialTicket?.();
     }
@@ -161,7 +169,7 @@ export default function SupportInbox({
         );
       }
 
-      await addDoc(collection(db, "chats", "support", ticket.id, "messages"), {
+      await addDoc(collection(db, "supportChats", ticket.id, "messages"), {
         sender: "SYSTEM",
         senderKey: "system",
         role: "system",
@@ -183,8 +191,9 @@ export default function SupportInbox({
       setSelectedId(ticket.id);
       setOwnerReplyMode(false);
       setNotice("সাপোর্ট রিকোয়েস্ট অ্যাকসেপ্ট হয়েছে — এখন শুধু আপনিই এতে মেসেজ করতে পারবেন।");
-    } catch {
-      setNotice("সাপোর্ট রিকোয়েস্ট আপডেট করা যায়নি।");
+    } catch (err: unknown) {
+      const e = err as { code?: string; message?: string };
+      setNotice(`সাপোর্ট রিকোয়েস্ট আপডেট করা যায়নি (${e?.code || e?.message || "error"})।`);
     } finally {
       setBusyId("");
     }
@@ -200,7 +209,7 @@ export default function SupportInbox({
         resolvedBy: user.name,
         updatedAt: Date.now(),
       });
-      await addDoc(collection(db, "chats", "support", ticket.id, "messages"), {
+      await addDoc(collection(db, "supportChats", ticket.id, "messages"), {
         sender: "SYSTEM",
         senderKey: "system",
         role: "system",
@@ -234,7 +243,7 @@ export default function SupportInbox({
         assignedRole: "",
         updatedAt: Date.now(),
       });
-      await addDoc(collection(db, "chats", "support", ticket.id, "messages"), {
+      await addDoc(collection(db, "supportChats", ticket.id, "messages"), {
         sender: "SYSTEM",
         senderKey: "system",
         role: "system",
@@ -271,15 +280,8 @@ export default function SupportInbox({
   return (
     <div className="guide-card" style={{ display: "grid", gap: 10 }}>
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
-        <div>
-          <div style={{ fontWeight: 900, fontSize: 14, background: "linear-gradient(90deg,#6ee7b7,#38bdf8,#fde047)", WebkitBackgroundClip: "text", WebkitTextFillColor: "transparent" }}>
-            SUPPORT DESK 📁
-          </div>
-          <div style={{ color: "#94a3b8", fontSize: 10 }}>
-            {isOwner
-              ? "Owner Audit Active · You can view all tickets & deleted messages"
-              : "One-admin lock · Only the accepting admin can chat"}
-          </div>
+        <div style={{ fontWeight: 900, fontSize: 14, background: "linear-gradient(90deg,#6ee7b7,#38bdf8,#fde047)", WebkitBackgroundClip: "text", WebkitTextFillColor: "transparent" }}>
+          SUPPORT DESK 📁
         </div>
         <span style={{ fontSize: 10, fontWeight: 900, padding: "3px 8px", borderRadius: 999, background: stats.openCount ? "rgba(239,68,68,0.2)" : "rgba(16,185,129,0.14)", color: stats.openCount ? "#fca5a5" : "#6ee7b7", border: `1px solid ${stats.openCount ? "rgba(239,68,68,0.45)" : "rgba(52,211,153,0.3)"}` }}>
           {stats.openCount} Waiting
@@ -555,7 +557,7 @@ export default function SupportInbox({
 
           <div style={{ minHeight: 0, overflow: "hidden" }}>
             <RealtimeChatBox
-              basePath={`chats/support/${selected.id}`}
+              basePath={`supportChats/${selected.id}`}
               meKey={myEmail}
               meName={user.name}
               avatar={user.name.slice(0, 1).toUpperCase()}

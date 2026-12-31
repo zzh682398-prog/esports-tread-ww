@@ -126,10 +126,14 @@ export default function SupportCenter({
 
     const detected = detectCategoryAndPriority(clean);
 
+    const controller = new AbortController();
+    const timeoutId = window.setTimeout(() => controller.abort(), 15000);
+
     try {
       const resp = await fetch("/api/support-ai", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
+        signal: controller.signal,
         body: JSON.stringify({
           message: clean,
           history: nextHistory,
@@ -168,14 +172,17 @@ export default function SupportCenter({
           priority: (data.priority as TicketPriority) || detected.priority,
         },
       ]);
-    } catch {
+    } catch (err: unknown) {
+      const aborted = err instanceof Error && err.name === "AbortError";
       setMessages((prev) => [
         ...prev,
         {
           id: `e_${Date.now()}`,
           from: "ai",
           isError: true,
-          text: "নেটওয়ার্ক সমস্যার কারণে AI-তে কানেক্ট করা যায়নি। নিচের লিংকে ক্লিক করে সরাসরি অ্যাডমিনের সাথে যোগাযোগ করুন।",
+          text: aborted
+            ? "AI রেসপন্স দিতে দেরি হচ্ছে। আবার চেষ্টা করুন অথবা নিচের লিংকে ক্লিক করে সরাসরি অ্যাডমিনের সাথে যোগাযোগ করুন।"
+            : "নেটওয়ার্ক সমস্যার কারণে AI-তে কানেক্ট করা যায়নি। নিচের লিংকে ক্লিক করে সরাসরি অ্যাডমিনের সাথে যোগাযোগ করুন।",
           showAdminLink: true,
           adminLinkLabel: "অ্যাডমিনের সাথে সরাসরি যোগাযোগ করতে এই লিংকে ক্লিক করুন ↗",
           category: detected.category,
@@ -183,6 +190,7 @@ export default function SupportCenter({
         },
       ]);
     } finally {
+      window.clearTimeout(timeoutId);
       setAiBusy(false);
     }
   };
@@ -257,7 +265,7 @@ export default function SupportCenter({
 
       // Seed initial context message for the accepting admin
       if (aiSummary) {
-        await addDoc(collection(db, "chats", "support", ticketRef.id, "messages"), {
+        await addDoc(collection(db, "supportChats", ticketRef.id, "messages"), {
           sender: "SYSTEM",
           senderKey: "system",
           role: "system",
@@ -280,8 +288,9 @@ export default function SupportCenter({
       setTicketId(ticketRef.id);
       setRatingSaved(false);
       setNotice(`সব অ্যাডমিনের কাছে নোটিফিকেশন পাঠানো হয়েছে (${shortCode})।`);
-    } catch {
-      setNotice("সাপোর্ট রিকোয়েস্ট পাঠানো যায়নি। আবার চেষ্টা করুন।");
+    } catch (err: unknown) {
+      const e = err as { code?: string; message?: string };
+      setNotice(`সাপোর্ট রিকোয়েস্ট পাঠানো যায়নি (${e?.code || "error"})। আবার চেষ্টা করুন।`);
     } finally {
       setConnecting(false);
     }
@@ -296,7 +305,7 @@ export default function SupportCenter({
         resolvedBy: user.name,
         updatedAt: Date.now(),
       });
-      await addDoc(collection(db, "chats", "support", ticketId, "messages"), {
+      await addDoc(collection(db, "supportChats", ticketId, "messages"), {
         sender: "SYSTEM",
         senderKey: "system",
         role: "system",
@@ -666,7 +675,7 @@ export default function SupportCenter({
 
             <div style={{ minHeight: 0, overflow: "hidden" }}>
               <RealtimeChatBox
-                basePath={`chats/support/${ticketId}`}
+                basePath={`supportChats/${ticketId}`}
                 meKey={userKey}
                 meName={user.name}
                 avatar={user.name.slice(0, 1).toUpperCase()}

@@ -307,13 +307,8 @@ export function TeamBox({ me, onVisit }: { me: Identity; onVisit: (m: Member) =>
                 >
                   <Shield size={20} />
                 </div>
-                <div>
-                  <div style={{ color: "#f8fafc", fontSize: 14, fontWeight: 900, letterSpacing: "0.02em" }}>
-                    SQUAD LOUNGE
-                  </div>
-                  <div style={{ color: "#94a3b8", fontSize: 10.5, fontWeight: 600 }}>
-                    HD Voice · Video Call · Screen Share · Media Chat
-                  </div>
+                <div style={{ color: "#f8fafc", fontSize: 14, fontWeight: 900, letterSpacing: "0.02em" }}>
+                  SQUAD LOUNGE
                 </div>
               </div>
               <div style={{ display: "flex", gap: 5, color: "#6ee7b7" }}>
@@ -668,10 +663,7 @@ export function TeamBox({ me, onVisit }: { me: Identity; onVisit: (m: Member) =>
                   {(myTeam.name || "T")[0]?.toUpperCase()}
                 </div>
               )}
-              <div>
-                <div style={{ color: "#6ee7b7", fontSize: 15, fontWeight: 900 }}>{myTeam.name} LOUNGE</div>
-                <div style={{ color: "#94a3b8", fontSize: 10 }}>Voice · Video · Screen Share · Noise Cancellation</div>
-              </div>
+              <div style={{ color: "#6ee7b7", fontSize: 15, fontWeight: 900 }}>{myTeam.name} LOUNGE</div>
             </div>
             <button
               type="button"

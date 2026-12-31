@@ -4,6 +4,7 @@ import { Coins, History, Trophy, Wallet, X } from "lucide-react";
 import { db } from "./firebase";
 import { formatCoins } from "./coinRules";
 import { SocialLogo, type AppName } from "./SocialLogo";
+import { fmtAuditDT, humanizeAction } from "./historyPdf";
 
 type MemberDoc = Record<string, any> & { docId: string };
 type HistCategory = "all" | "coin" | "money" | "tourney" | "poll" | "redeem";
@@ -220,11 +221,22 @@ export default function MemberHistoryModal({
       pollHistSnap?.docs.forEach((d) => {
         const p = d.data() as Record<string, any>;
         const won = String(p.status || "").toLowerCase().includes("won") || Number(p.payout || 0) > 0;
+        const winSideTxt = p.winnerSide === "side1" ? "Side 1" : p.winnerSide === "side2" ? "Side 2" : "";
+        const winName = p.winnerLabel || (p.winnerSide === "side1" ? p.opt1 : p.winnerSide === "side2" ? p.opt2 : "");
+        const winnerDisplay = winName ? `${winSideTxt ? `${winSideTxt} — ` : ""}${winName}` : winSideTxt;
+        const pickDisplay = p.optionLabel || (p.side === "side1" ? p.opt1 || "Side 1" : p.side === "side2" ? p.opt2 || "Side 2" : "");
+        const stakeVal = Number(p.stake ?? p.amount ?? 0);
+        const parts = [
+          winnerDisplay ? `Winner: ${winnerDisplay}` : "",
+          pickDisplay ? `Pick: ${pickDisplay}` : "",
+          `Stake: ${stakeVal} Coins`,
+          p.payout ? `Payout: +${p.payout} Coins` : "",
+        ].filter(Boolean);
         items.push({
           id: `ph-${d.id}`,
           cat: "poll",
-          title: `Poll: ${p.title || d.id} (${p.status || "settled"})`,
-          detail: `Stake: ${p.stake || p.amount || 0} Coins${p.payout ? ` • Payout: +${p.payout} Coins` : ""}`,
+          title: `Poll: ${p.title || p.pollTitle || d.id} (${p.status || "settled"})`,
+          detail: parts.join(" • "),
           actorText: p.settledBy ? `Poll Admin: ${p.settledBy}` : undefined,
           amountText: p.payout ? `+${p.payout} 🪙` : undefined,
           positive: won,
@@ -423,6 +435,7 @@ export default function MemberHistoryModal({
 
         {/* Serial Timeline */}
         <div style={{ maxHeight: "56vh", overflowY: "auto", padding: 12, display: "grid", gap: 8 }}>
+
           {loading ? (
             <div style={{ textAlign: "center", color: "#94a3b8", fontSize: 12, padding: 28 }}>
               Loading full lifetime history...
@@ -439,34 +452,53 @@ export default function MemberHistoryModal({
                 <div
                   key={item.id}
                   style={{
-                    padding: 10,
-                    borderRadius: 13,
-                    background: cs.bg,
-                    border: `1px solid ${cs.color}44`,
+                    padding: "11px 12px",
+                    borderRadius: 14,
+                    background: "linear-gradient(160deg, rgba(14,22,19,0.96), rgba(8,12,14,0.98))",
+                    border: `1px solid ${cs.color}48`,
+                    borderLeft: `3.5px solid ${cs.color}`,
+                    boxShadow: "0 6px 18px rgba(0,0,0,0.32)",
                     display: "grid",
-                    gap: 4,
+                    gap: 6,
                   }}
                 >
-                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
-                    <div style={{ display: "flex", alignItems: "center", gap: 6, minWidth: 0 }}>
-                      <span style={{ fontSize: 9.5, fontWeight: 900, color: "#94a3b8" }}>#{idx + 1}</span>
-                      <span style={{ fontSize: 9.5, fontWeight: 900, padding: "2px 6px", borderRadius: 6, background: "rgba(0,0,0,0.45)", color: cs.color }}>
-                        {cs.label}
-                      </span>
-                      <b style={{ fontSize: 12, color: "#f8fafc", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                        {item.title}
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 8 }}>
+                    <div style={{ display: "grid", gap: 3, minWidth: 0, flex: 1 }}>
+                      <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                        <span style={{ fontSize: 9, fontWeight: 900, color: "#94a3b8" }}>#{idx + 1}</span>
+                        <span style={{ fontSize: 9, fontWeight: 900, padding: "2px 7px", borderRadius: 999, background: cs.bg, border: `1px solid ${cs.color}55`, color: cs.color }}>
+                          {cs.label}
+                        </span>
+                      </div>
+                      <b style={{ fontSize: 12.5, color: "#f8fafc", lineHeight: 1.3 }}>
+                        {humanizeAction(item.title)}
                       </b>
                     </div>
                     {item.amountText && (
-                      <span style={{ fontSize: 11.5, fontWeight: 900, color: item.positive === false ? "#fda4af" : "#4ade80", flexShrink: 0 }}>
+                      <span
+                        style={{
+                          fontSize: 11.5,
+                          fontWeight: 900,
+                          padding: "3px 8px",
+                          borderRadius: 9,
+                          background: item.positive === false ? "rgba(239,68,68,0.16)" : "rgba(34,197,94,0.16)",
+                          color: item.positive === false ? "#fda4af" : "#4ade80",
+                          border: `1px solid ${item.positive === false ? "rgba(248,113,113,0.35)" : "rgba(74,222,128,0.35)"}`,
+                          flexShrink: 0,
+                        }}
+                      >
                         {item.amountText}
                       </span>
                     )}
                   </div>
-                  {item.detail && <div style={{ fontSize: 11.5, color: "#e2e8f0", lineHeight: 1.38 }}>{item.detail}</div>}
-                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 6, fontSize: 10, color: "#94a3b8", borderTop: "1px solid rgba(255,255,255,0.07)", paddingTop: 3 }}>
+                  {item.detail && (
+                    <div style={{ fontSize: 11.5, color: "#e2e8f0", lineHeight: 1.45, padding: "6px 8px", borderRadius: 9, background: "rgba(255,255,255,0.035)" }}>
+                      {item.detail}
+                    </div>
+                  )}
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 6, flexWrap: "wrap", fontSize: 10, color: "#94a3b8", borderTop: "1px solid rgba(255,255,255,0.07)", paddingTop: 4 }}>
                     <span style={{ color: "#7dd3fc", fontWeight: 700 }}>{item.actorText || "System"}</span>
-                    <span>{fmtDT(item.at)}</span>
+                    <span>{fmtAuditDT(item.at)}</span>
                   </div>
                 </div>
               );

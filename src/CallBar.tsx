@@ -544,13 +544,13 @@ export default function CallBar({
               <div style={{ color: "#f8fafc", fontSize: compact ? 11 : 12, fontWeight: 900, letterSpacing: "0.04em" }}>
                 {displayTitle}
               </div>
-              <div style={{ color: participants.length ? "#6ee7b7" : "#94a3b8", fontSize: 9.5, fontWeight: 700, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                {inCall
-                  ? `Connected · ${formatDur(elapsed)}${noiseCancel ? " · NC ON" : ""}`
-                  : participants.length
-                    ? `${participants.length} live${anyScreen ? " · Screen sharing" : ""}`
-                    : "Audio · Video · Screen Share · NC"}
-              </div>
+              {(inCall || participants.length > 0) && (
+                <div style={{ color: "#6ee7b7", fontSize: 9.5, fontWeight: 700, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                  {inCall
+                    ? `Connected · ${formatDur(elapsed)}${noiseCancel ? " · NC ON" : ""}`
+                    : `${participants.length} live${anyScreen ? " · Screen sharing" : ""}`}
+                </div>
+              )}
             </div>
           </div>
 

@@ -6,15 +6,22 @@ import {
   doc,
   onSnapshot,
   setDoc,
+  updateDoc,
 } from "firebase/firestore";
 import {
   ArrowLeft,
   Check,
+  Crown,
+  LogOut,
   MessageCircle,
   MessageSquarePlus,
   Plus,
   Search,
+  Settings,
+  Shield,
+  Trash2,
   UserCheck,
+  UserMinus,
   UserPlus,
   Users,
   X,
@@ -24,7 +31,6 @@ import type { UserAcc } from "./HomeView";
 import CallBar from "./CallBar";
 import RealtimeChatBox from "./RealtimeChatBox";
 import { SocialLogo, type AppName } from "./SocialLogo";
-import { canSeeModTab, resolveStaffRole, type StaffRole } from "./modService";
 import { sendUserNotification } from "./notificationService";
 
 type Tab = "chats" | "friends" | "requests" | "groups";
@@ -55,6 +61,8 @@ type GroupChat = {
   name: string;
   createdBy: string;
   createdByName: string;
+  adminKeys?: string[];
+  membersCanAddFriends?: boolean;
   members: string[];
   memberNames: Record<string, string>;
   at: number;
@@ -65,6 +73,12 @@ type ActiveThread =
 
 const norm = (s?: string) => String(s || "").trim().toLowerCase();
 const makePairId = (a: string, b: string) => [norm(a), norm(b)].sort().join("__");
+const getGroupAdmins = (g: GroupChat): string[] => {
+  const list = Array.isArray(g.adminKeys) ? g.adminKeys.map(norm).filter(Boolean) : [];
+  const creator = norm(g.createdBy);
+  if (creator && !list.includes(creator)) return [creator, ...list];
+  return list;
+};
 
 function ProfileMeta({ u }: { u: UserProfile }) {
   const gameIds = Array.isArray(u.gameIds) ? u.gameIds : [];
@@ -152,7 +166,6 @@ function AvatarBadge({ name, pic, size = 44 }: { name: string; pic?: string; siz
 
 export default function ChatsView({ user }: { user: UserAcc }) {
   const [tab, setTab] = useState<Tab>("chats");
-  const [role, setRole] = useState<StaffRole>("user");
   const [searchQ, setSearchQ] = useState("");
   const [users, setUsers] = useState<UserProfile[]>([]);
   const [friendReqs, setFriendReqs] = useState<FriendReq[]>([]);
@@ -165,6 +178,13 @@ export default function ChatsView({ user }: { user: UserAcc }) {
   const [grpOpen, setGrpOpen] = useState(false);
   const [grpName, setGrpName] = useState("");
   const [grpPicked, setGrpPicked] = useState<string[]>([]);
+  const [grpMembersCanAdd, setGrpMembersCanAdd] = useState(true);
+  const [grpCreating, setGrpCreating] = useState(false);
+
+  // Active Group Settings Modal
+  const [grpInfoOpen, setGrpInfoOpen] = useState(false);
+  const [grpRenameDraft, setGrpRenameDraft] = useState("");
+  const [grpBusy, setGrpBusy] = useState(false);
 
   // Message Request composer
   const [msgReqTarget, setMsgReqTarget] = useState<UserProfile | null>(null);
@@ -175,7 +195,6 @@ export default function ChatsView({ user }: { user: UserAcc }) {
   const myPic = String(myProfile?.pic || myProfile?.avatar || "");
 
   useEffect(() => {
-    resolveStaffRole(user).then(setRole).catch(() => {});
     const unsubs = [
       onSnapshot(
         collection(db, "users"),
@@ -217,22 +236,22 @@ export default function ChatsView({ user }: { user: UserAcc }) {
               .map((d) => ({ id: d.id, ...(d.data() as Omit<GroupChat, "id">) }))
               .sort((a, b) => (b.at || 0) - (a.at || 0))
           ),
-        () => {}
+        (err) => setToast(`Groups load failed (${err.code || "error"})`)
       ),
     ];
     return () => unsubs.forEach((u) => u());
-  }, [user]);
+  }, []);
 
   useEffect(() => {
     if (!toast) return;
-    const t = window.setTimeout(() => setToast(""), 3200);
+    const t = window.setTimeout(() => setToast(""), 3500);
     return () => window.clearTimeout(t);
   }, [toast]);
 
   const userKey = (u: UserProfile) => norm(u.email || u.docId);
   const findUser = (key: string) => users.find((u) => userKey(u) === norm(key));
 
-  // Derive relationships
+  // Derive relationships (strictly personal friend list!)
   const acceptedFriendKeys = useMemo(() => {
     const set = new Set<string>();
     friendReqs.forEach((r) => {
@@ -253,11 +272,43 @@ export default function ChatsView({ user }: { user: UserAcc }) {
     return set;
   }, [acceptedFriendKeys, msgReqs, myKey]);
 
+  const myFriendsList = useMemo(
+    () =>
+      Array.from(acceptedFriendKeys)
+        .filter((k) => k && k !== myKey)
+        .map((k) => {
+          const u = findUser(k);
+          return {
+            key: k,
+            name: String(u?.name || k),
+            pic: String(u?.pic || u?.avatar || ""),
+          };
+        })
+        .sort((a, b) => a.name.localeCompare(b.name)),
+    [acceptedFriendKeys, myKey, users]
+  );
+
   const incomingFriendReqs = friendReqs.filter((r) => norm(r.toKey) === myKey && r.status === "pending");
   const incomingMsgReqs = msgReqs.filter((r) => norm(r.toKey) === myKey && r.status === "pending");
   const totalIncoming = incomingFriendReqs.length + incomingMsgReqs.length;
 
-  const myGroups = groups.filter((g) => Array.isArray(g.members) && g.members.includes(myKey));
+  const myGroups = groups.filter((g) => Array.isArray(g.members) && g.members.map(norm).includes(myKey));
+  const liveGroup = useMemo(
+    () => (thread?.kind === "group" ? groups.find((g) => g.id === thread.groupId) || null : null),
+    [groups, thread]
+  );
+
+  // Close group overlay if user was removed or group was deleted
+  useEffect(() => {
+    if (thread?.kind !== "group" || groups.length === 0) return;
+    const found = groups.find((g) => g.id === thread.groupId);
+    if (!found) return;
+    if (!Array.isArray(found.members) || !found.members.map(norm).includes(myKey)) {
+      setGrpInfoOpen(false);
+      setThread(null);
+      setToast("আপনি আর এই গ্রুপের সদস্য নন।");
+    }
+  }, [groups, thread, myKey]);
 
   const q = norm(searchQ);
   const searchResults = q
@@ -269,92 +320,108 @@ export default function ChatsView({ user }: { user: UserAcc }) {
     : [];
 
   const sendFriendReq = async (target: UserProfile) => {
-    const tk = userKey(target);
-    const tn = String(target.name || target.docId);
-    const pair = makePairId(myKey, tk);
-    const exists = friendReqs.find((r) => r.id === pair);
-    if (exists?.status === "accepted") return setToast("ইতিমধ্যে বন্ধু আছেন!");
-    if (exists?.status === "pending") return setToast("Friend request ইতিমধ্যে পাঠানো আছে।");
-    await setDoc(doc(db, "friendRequests", pair), {
-      fromKey: myKey,
-      fromName: user.name,
-      fromPic: myPic,
-      toKey: tk,
-      toName: tn,
-      status: "pending",
-      at: Date.now(),
-    });
-    await sendUserNotification({
-      toKey: tk,
-      toName: tn,
-      type: "friend_req",
-      title: `👥 Friend Request from ${user.name}`,
-      body: `${user.name} আপনাকে Friend Request পাঠিয়েছেন। CHAT'S → Requests থেকে Accept করুন।`,
-      fromName: user.name,
-      fromRole: role,
-    });
-    setToast(`${tn}-কে Friend Request পাঠানো হয়েছে! ✅`);
+    try {
+      const tk = userKey(target);
+      const tn = String(target.name || target.docId);
+      const pair = makePairId(myKey, tk);
+      const exists = friendReqs.find((r) => r.id === pair);
+      if (exists?.status === "accepted") return setToast("ইতিমধ্যে বন্ধু আছেন!");
+      if (exists?.status === "pending") return setToast("Friend request ইতিমধ্যে পাঠানো আছে।");
+      await setDoc(doc(db, "friendRequests", pair), {
+        fromKey: myKey,
+        fromName: user.name,
+        fromPic: myPic,
+        toKey: tk,
+        toName: tn,
+        status: "pending",
+        at: Date.now(),
+      });
+      await sendUserNotification({
+        toKey: tk,
+        toName: tn,
+        type: "friend_req",
+        title: `👥 Friend Request from ${user.name}`,
+        body: `${user.name} আপনাকে Friend Request পাঠিয়েছেন। CHAT'S → Requests থেকে Accept করুন।`,
+        fromName: user.name,
+        fromRole: "user",
+      }).catch(() => {});
+      setToast(`${tn}-কে Friend Request পাঠানো হয়েছে! ✅`);
+    } catch (err: any) {
+      setToast(`Friend request failed (${err?.code || "error"})`);
+    }
   };
 
   const decideFriendReq = async (r: FriendReq, next: "accepted" | "declined") => {
-    await setDoc(doc(db, "friendRequests", r.id), { status: next, at: Date.now() }, { merge: true });
-    if (next === "accepted") {
-      await sendUserNotification({
-        toKey: r.fromKey,
-        toName: r.fromName,
-        type: "friend_req",
-        title: `✅ ${user.name} accepted your Friend Request`,
-        body: `এখন CHAT'S থেকে সরাসরি message ও call করতে পারবেন!`,
-        fromName: user.name,
-        fromRole: role,
-      });
+    try {
+      await setDoc(doc(db, "friendRequests", r.id), { status: next, at: Date.now() }, { merge: true });
+      if (next === "accepted") {
+        await sendUserNotification({
+          toKey: r.fromKey,
+          toName: r.fromName,
+          type: "friend_req",
+          title: `✅ ${user.name} accepted your Friend Request`,
+          body: `এখন CHAT'S থেকে সরাসরি message ও call করতে পারবেন!`,
+          fromName: user.name,
+          fromRole: "user",
+        }).catch(() => {});
+      }
+      setToast(next === "accepted" ? `${r.fromName} এখন আপনার Friend! 🎉` : "Request declined.");
+    } catch (err: any) {
+      setToast(`Action failed (${err?.code || "error"})`);
     }
-    setToast(next === "accepted" ? `${r.fromName} এখন আপনার Friend! 🎉` : "Request declined.");
   };
 
   const sendMessageReq = async () => {
     if (!msgReqTarget) return;
-    const tk = userKey(msgReqTarget);
-    const tn = String(msgReqTarget.name || msgReqTarget.docId);
-    const pair = makePairId(myKey, tk);
-    await setDoc(doc(db, "messageRequests", pair), {
-      fromKey: myKey,
-      fromName: user.name,
-      fromPic: myPic,
-      toKey: tk,
-      toName: tn,
-      intro: msgReqIntro.trim() || "Hi! Let's connect on ESPORTS TREAD.",
-      status: "pending",
-      at: Date.now(),
-    });
-    await sendUserNotification({
-      toKey: tk,
-      toName: tn,
-      type: "msg_req",
-      title: `💬 Message Request from ${user.name}`,
-      body: msgReqIntro.trim() || `${user.name} আপনাকে Message Request পাঠিয়েছেন। CHAT'S → Requests দেখুন।`,
-      fromName: user.name,
-      fromRole: role,
-    });
-    setMsgReqTarget(null);
-    setMsgReqIntro("");
-    setToast(`${tn}-কে Message Request পাঠানো হয়েছে! 💬`);
+    try {
+      const tk = userKey(msgReqTarget);
+      const tn = String(msgReqTarget.name || msgReqTarget.docId);
+      const pair = makePairId(myKey, tk);
+      await setDoc(doc(db, "messageRequests", pair), {
+        fromKey: myKey,
+        fromName: user.name,
+        fromPic: myPic,
+        toKey: tk,
+        toName: tn,
+        intro: msgReqIntro.trim() || "Hi! Let's connect on ESPORTS TREAD.",
+        status: "pending",
+        at: Date.now(),
+      });
+      await sendUserNotification({
+        toKey: tk,
+        toName: tn,
+        type: "msg_req",
+        title: `💬 Message Request from ${user.name}`,
+        body: msgReqIntro.trim() || `${user.name} আপনাকে Message Request পাঠিয়েছেন। CHAT'S → Requests দেখুন।`,
+        fromName: user.name,
+        fromRole: "user",
+      }).catch(() => {});
+      setMsgReqTarget(null);
+      setMsgReqIntro("");
+      setToast(`${tn}-কে Message Request পাঠানো হয়েছে! 💬`);
+    } catch (err: any) {
+      setToast(`Message request failed (${err?.code || "error"})`);
+    }
   };
 
   const decideMsgReq = async (r: MsgReq, next: "accepted" | "declined") => {
-    await setDoc(doc(db, "messageRequests", r.id), { status: next, at: Date.now() }, { merge: true });
-    if (next === "accepted") {
-      setThread({
-        kind: "dm",
-        pairId: r.id,
-        peerKey: r.fromKey,
-        title: r.fromName,
-        pic: r.fromPic || String(findUser(r.fromKey)?.pic || ""),
-        basePath: `directChats/${r.id}`,
-        callScope: `dm-${r.id}`,
-      });
+    try {
+      await setDoc(doc(db, "messageRequests", r.id), { status: next, at: Date.now() }, { merge: true });
+      if (next === "accepted") {
+        setThread({
+          kind: "dm",
+          pairId: r.id,
+          peerKey: r.fromKey,
+          title: r.fromName,
+          pic: r.fromPic || String(findUser(r.fromKey)?.pic || ""),
+          basePath: `directChats/${r.id}`,
+          callScope: `dm-${r.id}`,
+        });
+      }
+      setToast(next === "accepted" ? `Chat চালু হয়েছে ${r.fromName} এর সাথে!` : "Message request declined.");
+    } catch (err: any) {
+      setToast(`Action failed (${err?.code || "error"})`);
     }
-    setToast(next === "accepted" ? `Chat চালু হয়েছে ${r.fromName} এর সাথে!` : "Message request declined.");
   };
 
   const openDirectChat = (peerKey: string) => {
@@ -372,49 +439,232 @@ export default function ChatsView({ user }: { user: UserAcc }) {
   };
 
   const createGroup = async () => {
-    if (!grpName.trim()) return setToast("Group নাম লিখুন।");
-    if (grpPicked.length === 0) return setToast("কমপক্ষে ১ জন member সিলেক্ট করুন।");
-    const members = Array.from(new Set([myKey, ...grpPicked]));
-    const memberNames: Record<string, string> = { [myKey]: user.name };
-    grpPicked.forEach((k) => {
-      const u = findUser(k);
-      memberNames[k] = String(u?.name || k);
-    });
-    const ref = await addDoc(collection(db, "groupChats"), {
-      name: grpName.trim(),
-      createdBy: myKey,
-      createdByName: user.name,
-      members,
-      memberNames,
-      at: Date.now(),
-    });
-    grpPicked.forEach((k) => {
+    if (grpCreating) return;
+    const cleanName = grpName.trim();
+    if (!cleanName) {
+      setToast("Group নাম লিখুন।");
+      return;
+    }
+    // Strict rule: Creator can ONLY add people from their OWN Friend List (no outsiders)
+    const allowedPicked = grpPicked
+      .map(norm)
+      .filter((k) => k && k !== myKey && acceptedFriendKeys.has(k));
+
+    setGrpCreating(true);
+    try {
+      const members = Array.from(new Set([myKey, ...allowedPicked]));
+      const memberNames: Record<string, string> = { [myKey]: user.name || myKey };
+      allowedPicked.forEach((k) => {
+        const u = findUser(k);
+        memberNames[k] = String(u?.name || k);
+      });
+
+      const ref = await addDoc(collection(db, "groupChats"), {
+        name: cleanName,
+        createdBy: myKey,
+        createdByName: user.name || myKey,
+        adminKeys: [myKey],
+        membersCanAddFriends: grpMembersCanAdd,
+        members,
+        memberNames,
+        at: Date.now(),
+      });
+
+      await Promise.all(
+        allowedPicked.map((k) =>
+          sendUserNotification({
+            toKey: k,
+            toName: memberNames[k],
+            type: "msg_req",
+            title: `👥 Added to Group: ${cleanName}`,
+            body: `${user.name} আপনাকে "${cleanName}" গ্রুপে যুক্ত করেছেন। CHAT'S → Groups দেখুন!`,
+            fromName: user.name,
+            fromRole: "user",
+          }).catch(() => {})
+        )
+      );
+
+      setGrpOpen(false);
+      setGrpName("");
+      setGrpPicked([]);
+      setGrpMembersCanAdd(true);
+      setTab("groups");
+      setThread({
+        kind: "group",
+        groupId: ref.id,
+        title: cleanName,
+        memberCount: members.length,
+        basePath: `groupChats/${ref.id}`,
+        callScope: `grp-${ref.id}`,
+      });
+      setToast(`"${cleanName}" গ্রুপ তৈরি হয়েছে! আপনি এই গ্রুপের Group Admin।`);
+    } catch (err: any) {
+      setToast(`গ্রুপ তৈরি করা যায়নি (${err?.code || err?.message || "error"})।`);
+    } finally {
+      setGrpCreating(false);
+    }
+  };
+
+  // ── Group Admin & Member Actions (Strictly isolated from App MOD/ADMIN/HOST) ──
+  const toggleMembersCanAdd = async (g: GroupChat) => {
+    const admins = getGroupAdmins(g);
+    if (!admins.includes(myKey) || grpBusy) return;
+    setGrpBusy(true);
+    try {
+      const next = !(g.membersCanAddFriends !== false);
+      await updateDoc(doc(db, "groupChats", g.id), { membersCanAddFriends: next });
+      setToast(next ? "এখন Group members-রা তাদের friends add করতে পারবেন।" : "এখন শুধুমাত্র Group Admin members add করতে পারবেন।");
+    } catch (err: any) {
+      setToast(`Update failed (${err?.code || "error"})`);
+    } finally {
+      setGrpBusy(false);
+    }
+  };
+
+  const addFriendToGroup = async (g: GroupChat, friendKey: string, friendName: string) => {
+    const admins = getGroupAdmins(g);
+    const isGrpAdmin = admins.includes(myKey);
+    const canAdd = isGrpAdmin || g.membersCanAddFriends !== false;
+    if (!canAdd) return setToast("Group Admin members-দের friend add করা বন্ধ রেখেছেন।");
+    const fk = norm(friendKey);
+    if (!acceptedFriendKeys.has(fk)) return setToast("শুধু আপনার Friend List-এর member-কেই add করা যাবে।");
+    if ((g.members || []).map(norm).includes(fk)) return setToast("ইতিমধ্যে গ্রুপে আছেন।");
+    if (grpBusy) return;
+    setGrpBusy(true);
+    try {
+      const nextMembers = Array.from(new Set([...(g.members || []).map(norm), fk]));
+      const nextNames = { ...(g.memberNames || {}), [fk]: friendName };
+      await updateDoc(doc(db, "groupChats", g.id), {
+        members: nextMembers,
+        memberNames: nextNames,
+      });
       sendUserNotification({
-        toKey: k,
-        toName: memberNames[k],
+        toKey: fk,
+        toName: friendName,
         type: "msg_req",
-        title: `👥 Added to Group: ${grpName.trim()}`,
-        body: `${user.name} আপনাকে "${grpName.trim()}" গ্রুপে যুক্ত করেছেন। CHAT'S → Groups দেখুন!`,
+        title: `👥 Added to Group: ${g.name}`,
+        body: `${user.name} আপনাকে "${g.name}" গ্রুপে যুক্ত করেছেন।`,
         fromName: user.name,
-        fromRole: role,
+        fromRole: "user",
       }).catch(() => {});
-    });
-    setGrpOpen(false);
-    setGrpName("");
-    setGrpPicked([]);
-    setTab("groups");
-    setThread({
-      kind: "group",
-      groupId: ref.id,
-      title: grpName.trim(),
-      memberCount: members.length,
-      basePath: `groupChats/${ref.id}`,
-      callScope: `grp-${ref.id}`,
-    });
+      setToast(`${friendName}-কে গ্রুপে add করা হয়েছে!`);
+    } catch (err: any) {
+      setToast(`Add failed (${err?.code || "error"})`);
+    } finally {
+      setGrpBusy(false);
+    }
+  };
+
+  const removeMemberFromGroup = async (g: GroupChat, targetKey: string) => {
+    const admins = getGroupAdmins(g);
+    const tk = norm(targetKey);
+    const creator = norm(g.createdBy);
+    if (!admins.includes(myKey) || tk === creator || grpBusy) return;
+    setGrpBusy(true);
+    try {
+      const nextMembers = (g.members || []).map(norm).filter((k) => k !== tk);
+      const nextAdmins = admins.filter((k) => k !== tk);
+      await updateDoc(doc(db, "groupChats", g.id), {
+        members: nextMembers,
+        adminKeys: nextAdmins,
+      });
+      setToast("Member-কে গ্রুপ থেকে সরানো হয়েছে।");
+    } catch (err: any) {
+      setToast(`Remove failed (${err?.code || "error"})`);
+    } finally {
+      setGrpBusy(false);
+    }
+  };
+
+  const toggleMemberGroupAdmin = async (g: GroupChat, targetKey: string) => {
+    const creator = norm(g.createdBy);
+    if (myKey !== creator || grpBusy) return;
+    const tk = norm(targetKey);
+    if (tk === creator) return;
+    setGrpBusy(true);
+    try {
+      const admins = getGroupAdmins(g);
+      const nextAdmins = admins.includes(tk)
+        ? admins.filter((k) => k !== tk)
+        : Array.from(new Set([...admins, tk]));
+      await updateDoc(doc(db, "groupChats", g.id), { adminKeys: nextAdmins });
+      setToast(nextAdmins.includes(tk) ? "Group Admin করা হয়েছে।" : "Group Admin সরানো হয়েছে।");
+    } catch (err: any) {
+      setToast(`Failed (${err?.code || "error"})`);
+    } finally {
+      setGrpBusy(false);
+    }
+  };
+
+  const renameGroup = async (g: GroupChat) => {
+    const admins = getGroupAdmins(g);
+    const nextName = grpRenameDraft.trim();
+    if (!admins.includes(myKey) || !nextName || grpBusy) return;
+    setGrpBusy(true);
+    try {
+      await updateDoc(doc(db, "groupChats", g.id), { name: nextName });
+      setThread((cur) => (cur && cur.kind === "group" ? { ...cur, title: nextName } : cur));
+      setToast("Group নাম পরিবর্তন হয়েছে!");
+    } catch (err: any) {
+      setToast(`Rename failed (${err?.code || "error"})`);
+    } finally {
+      setGrpBusy(false);
+    }
+  };
+
+  const leaveGroup = async (g: GroupChat) => {
+    if (grpBusy) return;
+    setGrpBusy(true);
+    try {
+      const nextMembers = (g.members || []).map(norm).filter((k) => k !== myKey);
+      const nextAdmins = getGroupAdmins(g).filter((k) => k !== myKey);
+      if (nextMembers.length === 0) {
+        await deleteDoc(doc(db, "groupChats", g.id));
+      } else {
+        await updateDoc(doc(db, "groupChats", g.id), {
+          members: nextMembers,
+          adminKeys: nextAdmins.length > 0 ? nextAdmins : [nextMembers[0]],
+        });
+      }
+      setGrpInfoOpen(false);
+      setThread(null);
+      setToast("আপনি গ্রুপ থেকে বের হয়েছেন।");
+    } catch (err: any) {
+      setToast(`Leave failed (${err?.code || "error"})`);
+    } finally {
+      setGrpBusy(false);
+    }
+  };
+
+  const deleteGroupByCreator = async (g: GroupChat) => {
+    if (norm(g.createdBy) !== myKey || grpBusy) return;
+    setGrpBusy(true);
+    try {
+      await deleteDoc(doc(db, "groupChats", g.id));
+      setGrpInfoOpen(false);
+      setThread(null);
+      setToast("গ্রুপটি delete করা হয়েছে।");
+    } catch (err: any) {
+      setToast(`Delete failed (${err?.code || "error"})`);
+    } finally {
+      setGrpBusy(false);
+    }
   };
 
   // Full-Screen Active DM or Group Conversation View
+  // STRICT EQUAL ACCESS: Every user (including App Owner/Mod/Admin/Host) operates strictly as role="user", isStaff={false}, isOwnerViewer={false}.
   if (thread) {
+    const activeTitle = liveGroup ? liveGroup.name : thread.title;
+    const activeMembers = liveGroup ? liveGroup.members || [] : [];
+    const activeCount = liveGroup ? activeMembers.length : thread.kind === "group" ? thread.memberCount : 2;
+    const activeAdmins = liveGroup ? getGroupAdmins(liveGroup) : [];
+    const amGroupAdmin = liveGroup ? activeAdmins.includes(myKey) : false;
+    const amGroupCreator = liveGroup ? norm(liveGroup.createdBy) === myKey : false;
+    const canAddFriendsNow = liveGroup ? amGroupAdmin || liveGroup.membersCanAddFriends !== false : false;
+    const addableFriends = liveGroup
+      ? myFriendsList.filter((f) => !activeMembers.map(norm).includes(f.key))
+      : [];
+
     return (
       <div
         style={{
@@ -434,7 +684,10 @@ export default function ChatsView({ user }: { user: UserAcc }) {
           <div style={{ display: "flex", alignItems: "center", gap: 9, minWidth: 0 }}>
             <button
               type="button"
-              onClick={() => setThread(null)}
+              onClick={() => {
+                setGrpInfoOpen(false);
+                setThread(null);
+              }}
               style={{
                 width: 34,
                 height: 34,
@@ -450,29 +703,42 @@ export default function ChatsView({ user }: { user: UserAcc }) {
             >
               <ArrowLeft size={16} />
             </button>
-            <AvatarBadge name={thread.title} pic={thread.kind === "dm" ? thread.pic : ""} size={36} />
+            <AvatarBadge name={activeTitle} pic={thread.kind === "dm" ? thread.pic : ""} size={36} />
             <div style={{ minWidth: 0 }}>
               <div style={{ fontSize: 15, fontWeight: 900, color: "#f8fafc", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                {thread.title}
+                {activeTitle}
               </div>
-              <div style={{ fontSize: 10, color: "#6ee7b7", fontWeight: 700 }}>
-                {thread.kind === "dm"
-                  ? "Direct Message · Voice · Video · Screen Share"
-                  : `Group Chat · ${thread.memberCount} members`}
-              </div>
+              {thread.kind === "group" && (
+                <div style={{ fontSize: 10, color: "#6ee7b7", fontWeight: 700 }}>
+                  {activeCount} members{amGroupAdmin ? " · Group Admin" : ""}
+                </div>
+              )}
             </div>
           </div>
-          {thread.kind === "group" && (
+
+          {thread.kind === "group" && liveGroup && (
             <button
               type="button"
-              className="logout-btn"
-              style={{ color: "#fca5a5", fontSize: 10, padding: "5px 8px" }}
-              onClick={async () => {
-                await deleteDoc(doc(db, "groupChats", thread.groupId)).catch(() => {});
-                setThread(null);
+              onClick={() => {
+                setGrpRenameDraft(liveGroup.name);
+                setGrpInfoOpen(true);
+              }}
+              style={{
+                padding: "6px 10px",
+                borderRadius: 999,
+                border: "1px solid rgba(56,189,248,0.45)",
+                background: "rgba(56,189,248,0.14)",
+                color: "#bae6fd",
+                fontSize: 10.5,
+                fontWeight: 800,
+                display: "inline-flex",
+                alignItems: "center",
+                gap: 5,
+                cursor: "pointer",
+                flexShrink: 0,
               }}
             >
-              Delete
+              <Settings size={13} /> Members
             </button>
           )}
         </div>
@@ -481,9 +747,9 @@ export default function ChatsView({ user }: { user: UserAcc }) {
           scope={thread.callScope}
           peerId={myKey}
           name={user.name}
-          role={role}
+          role="user"
           avatar={myPic}
-          title={thread.kind === "dm" ? thread.title.toUpperCase() : `${thread.title.toUpperCase()} CALL`}
+          title={thread.kind === "dm" ? activeTitle.toUpperCase() : `${activeTitle.toUpperCase()} CALL`}
           compact
         />
 
@@ -493,13 +759,340 @@ export default function ChatsView({ user }: { user: UserAcc }) {
             meKey={myKey}
             meName={user.name}
             avatar={myPic || user.name.slice(0, 1).toUpperCase()}
-            role={role}
-            isOwnerViewer={role === "owner"}
+            role="user"
+            isOwnerViewer={false}
             canSend
-            isStaff={canSeeModTab(role)}
+            isStaff={false}
+            quickReplies={[]}
             fullPage
           />
         </div>
+
+        {toast && (
+          <div
+            style={{
+              position: "fixed",
+              left: 16,
+              right: 16,
+              bottom: 76,
+              zIndex: 1700,
+              padding: "8px 12px",
+              borderRadius: 12,
+              background: "rgba(6,78,59,0.96)",
+              border: "1px solid rgba(52,211,153,0.5)",
+              color: "#ecfdf5",
+              fontSize: 11.5,
+              fontWeight: 800,
+              textAlign: "center",
+            }}
+          >
+            {toast}
+          </div>
+        )}
+
+        {/* Group Settings, Admin Rules & Friend-List Member Picker */}
+        {grpInfoOpen && liveGroup && (
+          <div
+            onClick={() => setGrpInfoOpen(false)}
+            style={{
+              position: "fixed",
+              inset: 0,
+              zIndex: 1750,
+              background: "rgba(0,0,0,0.8)",
+              backdropFilter: "blur(5px)",
+              display: "grid",
+              placeItems: "center",
+              padding: 14,
+            }}
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="guide-card"
+              style={{
+                width: "min(430px, 100%)",
+                maxHeight: "84vh",
+                overflowY: "auto",
+                display: "grid",
+                gap: 11,
+                background: "linear-gradient(160deg, #0b1612, #060a08)",
+                borderColor: "rgba(56,189,248,0.45)",
+              }}
+            >
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                <div>
+                  <b style={{ fontSize: 15, color: "#7dd3fc" }}>{liveGroup.name}</b>
+                  <div style={{ fontSize: 10.5, color: "#94a3b8" }}>
+                    {activeCount} members · Created by {liveGroup.createdByName}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setGrpInfoOpen(false)}
+                  style={{ width: 32, height: 32, borderRadius: 999, border: "1px solid rgba(255,255,255,0.16)", background: "rgba(255,255,255,0.06)", color: "#fff", cursor: "pointer" }}
+                >
+                  ✕
+                </button>
+              </div>
+
+              {/* Group Admin Settings (strictly Group Admin, NOT App Admin!) */}
+              {amGroupAdmin && (
+                <div
+                  style={{
+                    padding: 10,
+                    borderRadius: 12,
+                    background: "rgba(250,204,21,0.07)",
+                    border: "1px solid rgba(250,204,21,0.3)",
+                    display: "grid",
+                    gap: 8,
+                  }}
+                >
+                  <div style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 11, fontWeight: 900, color: "#fde047" }}>
+                    <Crown size={14} /> GROUP ADMIN SETTINGS
+                  </div>
+                  <div style={{ display: "flex", gap: 6 }}>
+                    <input
+                      value={grpRenameDraft}
+                      onChange={(e) => setGrpRenameDraft(e.target.value)}
+                      placeholder="Group name..."
+                      style={{ flex: 1, minWidth: 0, padding: "7px 10px", fontSize: 12 }}
+                    />
+                    <button
+                      type="button"
+                      disabled={grpBusy}
+                      className="button-submit"
+                      style={{ padding: "7px 11px", fontSize: 11 }}
+                      onClick={() => renameGroup(liveGroup)}
+                    >
+                      Rename
+                    </button>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={grpBusy}
+                    onClick={() => toggleMembersCanAdd(liveGroup)}
+                    style={{
+                      display: "flex",
+                      justifyContent: "space-between",
+                      alignItems: "center",
+                      padding: "8px 10px",
+                      borderRadius: 10,
+                      border: `1px solid ${liveGroup.membersCanAddFriends !== false ? "rgba(52,211,153,0.48)" : "rgba(248,113,113,0.45)"}`,
+                      background: liveGroup.membersCanAddFriends !== false ? "rgba(16,185,129,0.14)" : "rgba(239,68,68,0.12)",
+                      color: "#f8fafc",
+                      fontSize: 11,
+                      fontWeight: 800,
+                      cursor: "pointer",
+                    }}
+                  >
+                    <span>Members can add their friends</span>
+                    <span
+                      style={{
+                        padding: "2px 8px",
+                        borderRadius: 999,
+                        background: liveGroup.membersCanAddFriends !== false ? "#10b981" : "#ef4444",
+                        color: liveGroup.membersCanAddFriends !== false ? "#03110c" : "#fff",
+                        fontSize: 9.5,
+                        fontWeight: 900,
+                      }}
+                    >
+                      {liveGroup.membersCanAddFriends !== false ? "ON" : "OFF"}
+                    </span>
+                  </button>
+                </div>
+              )}
+
+              {/* Add from OWN Friend List ONLY */}
+              <div style={{ display: "grid", gap: 6 }}>
+                <div style={{ fontSize: 11, fontWeight: 900, color: "#6ee7b7" }}>
+                  ADD FROM YOUR FRIEND LIST
+                </div>
+                {!canAddFriendsNow ? (
+                  <div style={{ fontSize: 11, color: "#fca5a5", padding: "8px 10px", borderRadius: 10, background: "rgba(239,68,68,0.1)", border: "1px solid rgba(239,68,68,0.28)" }}>
+                    🔒 Only the Group Admin can add members to this group.
+                  </div>
+                ) : addableFriends.length === 0 ? (
+                  <div style={{ fontSize: 11, color: "#94a3b8", padding: "8px 10px", borderRadius: 10, background: "rgba(255,255,255,0.04)" }}>
+                    {myFriendsList.length === 0
+                      ? "আপনার Friend List খালি। আগে Friends add করুন — বাইরের কাউকে গ্রুপে add করা যাবে না।"
+                      : "আপনার সব friend ইতিমধ্যে এই গ্রুপে আছেন।"}
+                  </div>
+                ) : (
+                  <div style={{ display: "grid", gap: 5, maxHeight: 150, overflowY: "auto" }}>
+                    {addableFriends.map((f) => (
+                      <div
+                        key={f.key}
+                        style={{
+                          display: "flex",
+                          alignItems: "center",
+                          justifyContent: "space-between",
+                          padding: "6px 9px",
+                          borderRadius: 10,
+                          background: "rgba(255,255,255,0.04)",
+                          border: "1px solid rgba(255,255,255,0.09)",
+                        }}
+                      >
+                        <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                          <AvatarBadge name={f.name} pic={f.pic} size={28} />
+                          <span style={{ fontSize: 12, fontWeight: 800 }}>{f.name}</span>
+                        </div>
+                        <button
+                          type="button"
+                          disabled={grpBusy}
+                          onClick={() => addFriendToGroup(liveGroup, f.key, f.name)}
+                          style={{
+                            padding: "4px 10px",
+                            borderRadius: 8,
+                            border: "none",
+                            background: "linear-gradient(135deg,#10b981,#06b6d4)",
+                            color: "#03110c",
+                            fontSize: 10.5,
+                            fontWeight: 900,
+                            cursor: "pointer",
+                          }}
+                        >
+                          + Add
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {/* Members List */}
+              <div style={{ display: "grid", gap: 6 }}>
+                <div style={{ fontSize: 11, fontWeight: 900, color: "#cbd5e1" }}>
+                  MEMBERS ({activeCount})
+                </div>
+                <div style={{ display: "grid", gap: 5, maxHeight: 200, overflowY: "auto" }}>
+                  {activeMembers.map((mk) => {
+                    const mKey = norm(mk);
+                    const u = findUser(mKey);
+                    const mName = String(u?.name || liveGroup.memberNames?.[mk] || liveGroup.memberNames?.[mKey] || mKey);
+                    const mPic = String(u?.pic || u?.avatar || "");
+                    const isMemCreator = mKey === norm(liveGroup.createdBy);
+                    const isMemAdmin = activeAdmins.includes(mKey);
+                    return (
+                      <div
+                        key={mKey}
+                        style={{
+                          display: "flex",
+                          alignItems: "center",
+                          justifyContent: "space-between",
+                          gap: 8,
+                          padding: "7px 9px",
+                          borderRadius: 10,
+                          background: "rgba(255,255,255,0.04)",
+                          border: `1px solid ${isMemAdmin ? "rgba(250,204,21,0.3)" : "rgba(255,255,255,0.08)"}`,
+                        }}
+                      >
+                        <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0 }}>
+                          <AvatarBadge name={mName} pic={mPic} size={30} />
+                          <div style={{ minWidth: 0 }}>
+                            <div style={{ fontSize: 12, fontWeight: 800, color: "#f8fafc", display: "flex", alignItems: "center", gap: 5 }}>
+                              <span>{mName}</span>
+                              {mKey === myKey && <span style={{ fontSize: 9.5, color: "#6ee7b7" }}>(You)</span>}
+                            </div>
+                            {isMemAdmin && (
+                              <div style={{ fontSize: 9.5, fontWeight: 900, color: "#fde047", display: "inline-flex", alignItems: "center", gap: 3 }}>
+                                <Crown size={10} /> {isMemCreator ? "Creator · Group Admin" : "Group Admin"}
+                              </div>
+                            )}
+                          </div>
+                        </div>
+
+                        {amGroupAdmin && !isMemCreator && mKey !== myKey && (
+                          <div style={{ display: "flex", gap: 4, flexShrink: 0 }}>
+                            {amGroupCreator && (
+                              <button
+                                type="button"
+                                disabled={grpBusy}
+                                title={isMemAdmin ? "Remove Group Admin" : "Make Group Admin"}
+                                onClick={() => toggleMemberGroupAdmin(liveGroup, mKey)}
+                                style={{
+                                  padding: "4px 6px",
+                                  borderRadius: 7,
+                                  border: "1px solid rgba(250,204,21,0.4)",
+                                  background: isMemAdmin ? "rgba(250,204,21,0.2)" : "rgba(255,255,255,0.05)",
+                                  color: "#fde047",
+                                  cursor: "pointer",
+                                }}
+                              >
+                                <Shield size={12} />
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              disabled={grpBusy}
+                              title="Remove from group"
+                              onClick={() => removeMemberFromGroup(liveGroup, mKey)}
+                              style={{
+                                padding: "4px 6px",
+                                borderRadius: 7,
+                                border: "1px solid rgba(248,113,113,0.4)",
+                                background: "rgba(239,68,68,0.14)",
+                                color: "#fca5a5",
+                                cursor: "pointer",
+                              }}
+                            >
+                              <UserMinus size={12} />
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div style={{ display: "flex", gap: 8, paddingTop: 4 }}>
+                <button
+                  type="button"
+                  disabled={grpBusy}
+                  onClick={() => leaveGroup(liveGroup)}
+                  style={{
+                    flex: 1,
+                    padding: "8px 10px",
+                    borderRadius: 10,
+                    border: "1px solid rgba(248,113,113,0.4)",
+                    background: "rgba(239,68,68,0.1)",
+                    color: "#fca5a5",
+                    fontSize: 11,
+                    fontWeight: 800,
+                    display: "inline-flex",
+                    alignItems: "center",
+                    justifyContent: "center",
+                    gap: 5,
+                    cursor: "pointer",
+                  }}
+                >
+                  <LogOut size={13} /> Leave Group
+                </button>
+                {amGroupCreator && (
+                  <button
+                    type="button"
+                    disabled={grpBusy}
+                    onClick={() => deleteGroupByCreator(liveGroup)}
+                    style={{
+                      padding: "8px 12px",
+                      borderRadius: 10,
+                      border: "1px solid rgba(239,68,68,0.6)",
+                      background: "rgba(239,68,68,0.22)",
+                      color: "#fecaca",
+                      fontSize: 11,
+                      fontWeight: 900,
+                      display: "inline-flex",
+                      alignItems: "center",
+                      gap: 5,
+                      cursor: "pointer",
+                    }}
+                  >
+                    <Trash2 size={13} /> Delete Group
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
+        )}
       </div>
     );
   }
@@ -509,17 +1102,17 @@ export default function ChatsView({ user }: { user: UserAcc }) {
       <div className="home-container" style={{ display: "grid", gap: 11 }}>
         {/* Header */}
         <div className="home-top" style={{ alignItems: "center" }}>
-          <div>
-            <h1 className="home-welcome" style={{ margin: 0 }}>
-              CHAT<span>'S</span>
-            </h1>
-            <div style={{ fontSize: 10.5, color: "#94a3b8", fontWeight: 700 }}>
-              Messenger · Friends · Requests · Groups · Voice/Video Calls
-            </div>
-          </div>
+          <h1 className="home-welcome" style={{ margin: 0 }}>
+            CHAT<span>'S</span>
+          </h1>
           <button
             type="button"
-            onClick={() => setGrpOpen(true)}
+            onClick={() => {
+              setGrpName("");
+              setGrpPicked([]);
+              setGrpMembersCanAdd(true);
+              setGrpOpen(true);
+            }}
             style={{
               padding: "7px 12px",
               borderRadius: 999,
@@ -811,10 +1404,7 @@ export default function ChatsView({ user }: { user: UserAcc }) {
                     >
                       <div style={{ display: "flex", alignItems: "center", gap: 10, minWidth: 0 }}>
                         <AvatarBadge name={nm} pic={pic} size={42} />
-                        <div style={{ minWidth: 0 }}>
-                          <div style={{ fontSize: 13.5, fontWeight: 900 }}>{nm}</div>
-                          <div style={{ fontSize: 10.5, color: "#6ee7b7" }}>Tap to message or call</div>
-                        </div>
+                        <div style={{ fontSize: 13.5, fontWeight: 900, minWidth: 0 }}>{nm}</div>
                       </div>
                       <MessageCircle size={18} color="#39ff14" />
                     </button>
@@ -855,7 +1445,10 @@ export default function ChatsView({ user }: { user: UserAcc }) {
                       </div>
                       <div style={{ minWidth: 0 }}>
                         <div style={{ fontSize: 13.5, fontWeight: 900 }}>{g.name}</div>
-                        <div style={{ fontSize: 10.5, color: "#7dd3fc" }}>Group · {g.members.length} members</div>
+                        <div style={{ fontSize: 10.5, color: "#7dd3fc" }}>
+                          Group · {g.members.length} members
+                          {getGroupAdmins(g).includes(myKey) ? " · Group Admin" : ""}
+                        </div>
                       </div>
                     </div>
                     <MessageCircle size={18} color="#38bdf8" />
@@ -973,7 +1566,16 @@ export default function ChatsView({ user }: { user: UserAcc }) {
         {/* GROUPS TAB */}
         {tab === "groups" && (
           <div style={{ display: "grid", gap: 8 }}>
-            <button type="button" className="button-submit" onClick={() => setGrpOpen(true)}>
+            <button
+              type="button"
+              className="button-submit"
+              onClick={() => {
+                setGrpName("");
+                setGrpPicked([]);
+                setGrpMembersCanAdd(true);
+                setGrpOpen(true);
+              }}
+            >
               + Create New Group
             </button>
             {myGroups.length === 0 ? (
@@ -981,33 +1583,44 @@ export default function ChatsView({ user }: { user: UserAcc }) {
                 আপনি এখনো কোনো গ্রুপে নেই। নতুন গ্রুপ তৈরি করুন!
               </div>
             ) : (
-              myGroups.map((g) => (
-                <div key={g.id} className="guide-card" style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
-                  <div>
-                    <b style={{ fontSize: 13.5, color: "#7dd3fc" }}>{g.name}</b>
-                    <div style={{ fontSize: 10.5, color: "#94a3b8" }}>
-                      {g.members.length} members · By {g.createdByName}
+              myGroups.map((g) => {
+                const isAdm = getGroupAdmins(g).includes(myKey);
+                return (
+                  <div key={g.id} className="guide-card" style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+                    <div>
+                      <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                        <b style={{ fontSize: 13.5, color: "#7dd3fc" }}>{g.name}</b>
+                        {isAdm && (
+                          <span style={{ fontSize: 9, fontWeight: 900, padding: "1px 6px", borderRadius: 999, background: "rgba(250,204,21,0.16)", border: "1px solid rgba(250,204,21,0.4)", color: "#fde047" }}>
+                            Group Admin
+                          </span>
+                        )}
+                      </div>
+                      <div style={{ fontSize: 10.5, color: "#94a3b8" }}>
+                        {g.members.length} members · By {g.createdByName} ·{" "}
+                        {g.membersCanAddFriends !== false ? "Members can add friends" : "Admin-only add"}
+                      </div>
                     </div>
+                    <button
+                      type="button"
+                      className="button-submit"
+                      style={{ padding: "6px 12px", fontSize: 11 }}
+                      onClick={() =>
+                        setThread({
+                          kind: "group",
+                          groupId: g.id,
+                          title: g.name,
+                          memberCount: g.members.length,
+                          basePath: `groupChats/${g.id}`,
+                          callScope: `grp-${g.id}`,
+                        })
+                      }
+                    >
+                      Open
+                    </button>
                   </div>
-                  <button
-                    type="button"
-                    className="button-submit"
-                    style={{ padding: "6px 12px", fontSize: 11 }}
-                    onClick={() =>
-                      setThread({
-                        kind: "group",
-                        groupId: g.id,
-                        title: g.name,
-                        memberCount: g.members.length,
-                        basePath: `groupChats/${g.id}`,
-                        callScope: `grp-${g.id}`,
-                      })
-                    }
-                  >
-                    Open
-                  </button>
-                </div>
-              ))
+                );
+              })
             )}
           </div>
         )}
@@ -1036,32 +1649,84 @@ export default function ChatsView({ user }: { user: UserAcc }) {
         </div>
       )}
 
-      {/* Create Group Modal */}
+      {/* Create Group Modal (Friend-List ONLY + Group Admin Permissions) */}
       {grpOpen && (
-        <div style={{ position: "fixed", inset: 0, zIndex: 1850, background: "rgba(0,0,0,0.82)", display: "grid", placeItems: "center", padding: 16 }}>
-          <div className="guide-card" style={{ width: "min(420px, 100%)", maxHeight: "82vh", overflowY: "auto", display: "grid", gap: 10, borderColor: "#39ff14" }}>
+        <div
+          onClick={() => setGrpOpen(false)}
+          style={{ position: "fixed", inset: 0, zIndex: 1850, background: "rgba(0,0,0,0.82)", display: "grid", placeItems: "center", padding: 16 }}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="guide-card"
+            style={{ width: "min(420px, 100%)", maxHeight: "82vh", overflowY: "auto", display: "grid", gap: 10, borderColor: "#39ff14" }}
+          >
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-              <b style={{ fontSize: 15, color: "#39ff14" }}>Create Group Chat</b>
+              <div>
+                <b style={{ fontSize: 15, color: "#39ff14" }}>Create Group Chat</b>
+                <div style={{ fontSize: 10, color: "#fde047", fontWeight: 700 }}>
+                  You will be the Group Admin of this group
+                </div>
+              </div>
               <button type="button" className="logout-btn" onClick={() => setGrpOpen(false)}>✕</button>
             </div>
-            <input value={grpName} onChange={(e) => setGrpName(e.target.value)} placeholder="Group Name (e.g. Squad Practice)" />
+
+            <input
+              value={grpName}
+              onChange={(e) => setGrpName(e.target.value)}
+              placeholder="Group Name (e.g. Squad Practice)"
+            />
+
+            <button
+              type="button"
+              onClick={() => setGrpMembersCanAdd((v) => !v)}
+              style={{
+                display: "flex",
+                justifyContent: "space-between",
+                alignItems: "center",
+                padding: "8px 10px",
+                borderRadius: 10,
+                border: `1px solid ${grpMembersCanAdd ? "rgba(52,211,153,0.45)" : "rgba(248,113,113,0.42)"}`,
+                background: grpMembersCanAdd ? "rgba(16,185,129,0.12)" : "rgba(239,68,68,0.1)",
+                color: "#f8fafc",
+                fontSize: 11,
+                fontWeight: 800,
+                cursor: "pointer",
+              }}
+            >
+              <span>Members can add their friends</span>
+              <span
+                style={{
+                  padding: "2px 8px",
+                  borderRadius: 999,
+                  background: grpMembersCanAdd ? "#10b981" : "#ef4444",
+                  color: grpMembersCanAdd ? "#03110c" : "#fff",
+                  fontSize: 9.5,
+                  fontWeight: 900,
+                }}
+              >
+                {grpMembersCanAdd ? "ON" : "OFF"}
+              </span>
+            </button>
+
             <div style={{ fontSize: 11, color: "#94a3b8", fontWeight: 700 }}>
-              Select members ({grpPicked.length} selected):
+              Add from your Friend List only ({grpPicked.length} selected):
             </div>
-            <div style={{ display: "grid", gap: 5, maxHeight: 260, overflowY: "auto" }}>
-              {users
-                .filter((u) => userKey(u) !== myKey)
-                .map((u) => {
-                  const k = userKey(u);
-                  const checked = grpPicked.includes(k);
-                  const nm = String(u.name || u.docId);
+
+            <div style={{ display: "grid", gap: 5, maxHeight: 220, overflowY: "auto" }}>
+              {myFriendsList.length === 0 ? (
+                <div style={{ fontSize: 11, color: "#94a3b8", padding: "10px 12px", borderRadius: 10, background: "rgba(255,255,255,0.04)" }}>
+                  আপনার Friend List-এ এখনো কেউ নেই। শুধু Friend List-এর member-কেই add করতে পারবেন। চাইলে এখন গ্রুপ তৈরি করে পরে Friend add করতে পারবেন।
+                </div>
+              ) : (
+                myFriendsList.map((f) => {
+                  const checked = grpPicked.includes(f.key);
                   return (
                     <button
-                      key={k}
+                      key={f.key}
                       type="button"
                       onClick={() =>
                         setGrpPicked((prev) =>
-                          prev.includes(k) ? prev.filter((x) => x !== k) : [...prev, k]
+                          prev.includes(f.key) ? prev.filter((x) => x !== f.key) : [...prev, f.key]
                         )
                       }
                       style={{
@@ -1077,16 +1742,23 @@ export default function ChatsView({ user }: { user: UserAcc }) {
                       }}
                     >
                       <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                        <AvatarBadge name={nm} pic={String(u.pic || u.avatar || "")} size={28} />
-                        <span style={{ fontSize: 12, fontWeight: 800 }}>{nm}</span>
+                        <AvatarBadge name={f.name} pic={f.pic} size={28} />
+                        <span style={{ fontSize: 12, fontWeight: 800 }}>{f.name}</span>
                       </div>
                       {checked && <Check size={15} color="#39ff14" />}
                     </button>
                   );
-                })}
+                })
+              )}
             </div>
-            <button type="button" className="button-submit" onClick={createGroup}>
-              Create & Open Group
+
+            <button
+              type="button"
+              disabled={grpCreating}
+              className="button-submit"
+              onClick={createGroup}
+            >
+              {grpCreating ? "Creating..." : "Create & Open Group"}
             </button>
           </div>
         </div>

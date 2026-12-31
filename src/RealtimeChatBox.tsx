@@ -981,7 +981,7 @@ export default function RealtimeChatBox({
             </div>
           )}
 
-          {!recording && (
+          {!recording && quickList.length > 0 && (
             <div style={{ display: "flex", gap: 4, overflowX: "auto", paddingBottom: 1 }}>
               {quickList.map((q) => (
                 <button
