@@ -12,18 +12,13 @@ import RealtimeChatBox from "./RealtimeChatBox";
 import { SocialLogo, type AppName } from "./SocialLogo";
 import { canSeeModTab, resolveStaffRole, type StaffRole } from "./modService";
 import { sendUserNotification } from "./notificationService";
-import { type Member, type Team } from "./teamTypes";
+import { sameTeamPerson, type Member, type Team } from "./teamTypes";
 
 export type { Member };
 type Identity = Member & { uid?: string; email?: string; pic?: string };
 
 const norm = (v?: string) => String(v || "").trim().toLowerCase();
-const samePerson = (a: any, b: any) => {
-  if (!a || !b) return false;
-  if (a.uid && b.uid && String(a.uid) === String(b.uid)) return true;
-  if (a.email && b.email && norm(a.email) === norm(b.email)) return true;
-  return norm(a.name) && norm(a.name) === norm(b.name);
-};
+const samePerson = sameTeamPerson;
 
 export function TeamBox({ me, onVisit }: { me: Identity; onVisit: (m: Member) => void }) {
   const [teams, setTeams] = useState<Team[]>([]);
@@ -82,7 +77,13 @@ export function TeamBox({ me, onVisit }: { me: Identity; onVisit: (m: Member) =>
 
   const myTeam = teams.find((t) => t.members.some((m) => samePerson(m, me)));
   const isLeader = Boolean(
-    myTeam && samePerson({ name: myTeam.leader, uid: (myTeam as any).leaderUid }, me)
+    myTeam &&
+      (myTeam.members.some((m) => m.isLeader)
+        ? myTeam.members.some((m) => m.isLeader && samePerson(m, me))
+        : samePerson(
+            { name: myTeam.leader, uid: myTeam.leaderUid, email: myTeam.leaderEmail },
+            me
+          ))
   );
   const maxCap = myTeam ? myTeam.maxMembers || (myTeam.type === "Squad" ? 5 : 8) : 5;
   const isStaff = canSeeModTab(staffRole);
@@ -113,7 +114,8 @@ export function TeamBox({ me, onVisit }: { me: Identity; onVisit: (m: Member) =>
       {
         ...myTeam,
         leader: nextLeader ? nextLeader.name : myTeam.leader,
-        leaderUid: nextLeader ? (nextLeader as any).uid || "" : (myTeam as any).leaderUid || "",
+        leaderUid: nextLeader ? (nextLeader as any).uid || "" : myTeam.leaderUid || "",
+        leaderEmail: nextLeader ? (nextLeader as any).email || "" : myTeam.leaderEmail || "",
         members: rem.map((m, idx) => (nextLeader && idx === 0 ? { ...m, isLeader: true } : m)),
       } as Team,
       nextLeader ? `নতুন লিডার হয়েছেন ${nextLeader.name}` : "টিম থেকে বের হয়েছেন"

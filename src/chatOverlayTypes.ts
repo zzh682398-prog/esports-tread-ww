@@ -32,6 +32,7 @@ export type ChatMsg = {
   status?: "sending" | "sent" | "delivered" | "seen";
   seenBy?: string[];
   seenDetails?: Record<string, SeenEntry>;
+  chatTheme?: string;
   at: number;
   pending?: boolean;
   failed?: boolean;

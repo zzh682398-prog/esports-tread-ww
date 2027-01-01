@@ -37,35 +37,66 @@ export interface Poll {
                                         await setDoc(pollDoc(id), data, { merge: true });
                                         }
 
-                                        export async function placePick(id: PollSlot, wKey: string, side: Side, amt: number): Promise<string> {
-                                          if (!wKey) return "Login required";
-                                            const cleanAmt = Math.floor(Number(amt) || 0);
-                                              if (cleanAmt <= 0) return "Enter valid coin amount";
+export async function placePick(
+  id: PollSlot,
+  wKey: string,
+  side: Side,
+  amt: number,
+  displayName?: string
+): Promise<string> {
+  if (!wKey) return "Login required";
+  const cleanAmt = Math.floor(Number(amt) || 0);
+  if (cleanAmt <= 0) return "Enter valid coin amount";
 
-                                                const pRef = pollDoc(id);
-                                                  const wRef = doc(db, "coinWallets", wKey);
-                                                    const eRef = doc(db, "predictions", id, "entries", wKey);
-                                                      const ts = Date.now();
-                                                        const hRef = doc(db, "coinWallets", wKey, "predictionHistory", `${id}_${ts}`);
-                                                          let msg = "Pick placed!";
+  const pRef = pollDoc(id);
+  const wRef = doc(db, "coinWallets", wKey);
+  const eRef = doc(db, "predictions", id, "entries", wKey);
+  const ts = Date.now();
+  const hRef = doc(db, "coinWallets", wKey, "predictionHistory", `${id}_${ts}`);
+  let msg = "Pick placed!";
 
-                                                            await runTransaction(db, async (tx) => {
-                                                                const [pSnap, wSnap, eSnap] = await Promise.all([tx.get(pRef), tx.get(wRef), tx.get(eRef)]);
-                                                                    const poll = pSnap.data() as Poll | undefined;
-                                                                        const coins = Number(wSnap.data()?.coins || 0);
-                                                                            if (!poll || poll.active === false || poll.status !== "open" || Date.now() >= poll.endsAt) { msg = "Prediction closed"; return; }
-                                                                                if (coins < cleanAmt) { msg = "Insufficient coins"; return; }
-                                                                                    const prev = eSnap.data() || { side1: 0, side2: 0 };
-                                                                                        tx.set(wRef, { coins: coins - cleanAmt }, { merge: true });
-                                                                                            tx.update(pRef, { p1: side === "side1" ? poll.p1 + cleanAmt : poll.p1, p2: side === "side2" ? poll.p2 + cleanAmt : poll.p2 });
-                                                                                                tx.set(eRef, { side1: side === "side1" ? prev.side1 + cleanAmt : prev.side1, side2: side === "side2" ? prev.side2 + cleanAmt : prev.side2 });
-                                                                                                    tx.set(hRef, {
-                                                                                                          id: `${id}_${ts}`, pollId: id, pollTitle: poll.title, side,
-                                                                                                                optionLabel: side === "side1" ? poll.opt1 : poll.opt2, amount: cleanAmt, status: "PENDING", time: ts,
-                                                                                                                    } satisfies HistoryItem);
-                                                                                                                      });
-                                                                                                                        return msg;
-                                                                                                                        }
+  await runTransaction(db, async (tx) => {
+    const [pSnap, wSnap, eSnap] = await Promise.all([tx.get(pRef), tx.get(wRef), tx.get(eRef)]);
+    const poll = pSnap.data() as Poll | undefined;
+    const coins = Number(wSnap.data()?.coins || 0);
+    if (!poll || poll.active === false || poll.status !== "open" || Date.now() >= poll.endsAt) {
+      msg = "Prediction closed";
+      return;
+    }
+    if (coins < cleanAmt) {
+      msg = "Insufficient coins";
+      return;
+    }
+    const prev = eSnap.data() || { side1: 0, side2: 0 };
+    const cleanName = String(displayName || prev.displayName || "").trim();
+    tx.set(wRef, { coins: coins - cleanAmt }, { merge: true });
+    tx.update(pRef, {
+      p1: side === "side1" ? poll.p1 + cleanAmt : poll.p1,
+      p2: side === "side2" ? poll.p2 + cleanAmt : poll.p2,
+    });
+    tx.set(
+      eRef,
+      {
+        side1: side === "side1" ? (prev.side1 || 0) + cleanAmt : prev.side1 || 0,
+        side2: side === "side2" ? (prev.side2 || 0) + cleanAmt : prev.side2 || 0,
+        ...(cleanName ? { displayName: cleanName } : {}),
+        updatedAt: ts,
+      },
+      { merge: true }
+    );
+    tx.set(hRef, {
+      id: `${id}_${ts}`,
+      pollId: id,
+      pollTitle: poll.title,
+      side,
+      optionLabel: side === "side1" ? poll.opt1 : poll.opt2,
+      amount: cleanAmt,
+      status: "PENDING",
+      time: ts,
+    } satisfies HistoryItem);
+  });
+  return msg;
+}
 
                                                                                                                         export async function settlePoll(id: PollSlot, winner: Side): Promise<string> {
                                                                                                                           const pRef = pollDoc(id);

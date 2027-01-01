@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { Clock, Crown, Shield, UserMinus, UserPlus, X } from "lucide-react";
 import { sendUserNotification } from "./notificationService";
-import { ROLES, type Member, type PlayerRole, type Team } from "./teamTypes";
+import { ROLES, sameTeamPerson, type Member, type PlayerRole, type Team } from "./teamTypes";
 
 type Props = {
   team: Team;
@@ -13,12 +13,7 @@ type Props = {
 };
 
 const norm = (v?: string) => String(v || "").trim().toLowerCase();
-const samePerson = (a: any, b: any) => {
-  if (!a || !b) return false;
-  if (a.uid && b.uid && String(a.uid) === String(b.uid)) return true;
-  if (a.email && b.email && norm(a.email) === norm(b.email)) return true;
-  return Boolean(norm(a.name) && norm(a.name) === norm(b.name));
-};
+const samePerson = sameTeamPerson;
 
 export function TeamRoster({ team, me, isLeader, maxCap, onVisit, onUpdate }: Props) {
   const [confirmLead, setConfirmLead] = useState<string | null>(null);
@@ -389,10 +384,11 @@ export function TeamRoster({ team, me, isLeader, maxCap, onVisit, onUpdate }: Pr
                               ({
                                 ...t,
                                 leader: m.name,
-                                leaderUid: (m as any).uid || "",
+                                leaderUid: (m as any).uid && (m as any).uid !== "10000000" ? (m as any).uid : "",
+                                leaderEmail: (m as any).email || "",
                                 members: t.members.map((x) => ({
                                   ...x,
-                                  isLeader: x.name === m.name,
+                                  isLeader: samePerson(x, m),
                                 })),
                               }) as Team,
                             `লিডারশিপ ${m.name}-কে ট্রান্সফার করা হয়েছে 👑`

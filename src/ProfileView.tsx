@@ -344,7 +344,7 @@ export default function ProfileView({ user, onUpdateUser, onBack, onLogout }: Pr
               name,
               username,
               ign: name,
-              uid: "10000000",
+              uid: "",
               email: user.email,
               bio: bio || "ESPORT TREAD Player",
               role: "Rusher",

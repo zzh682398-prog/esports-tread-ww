@@ -1,5 +1,5 @@
 import { useState } from "react";
-import type { Member, Team } from "./teamTypes.ts";
+import { sameTeamPerson, type Member, type Team } from "./teamTypes.ts";
 
 type Props = { teams: Team[]; me: Member; hasTeam: boolean; onReq: (id: number) => void; onAcceptInv: (id: number) => void; onDeclineInv: (id: number) => void };
 
@@ -40,8 +40,8 @@ export function TeamFinding({ teams, me, hasTeam, onReq, onAcceptInv, onDeclineI
                                                                                                                                                                                                                                                   </div>
 
                                                                                                                                                                                                                                                         {list.map((t) => {
-                                                                                                                                                                                                                                                                const sent = t.reqs.some((r) => r.name === me.name);
-                                                                                                                                                                                                                                                                        const inIt = t.members.some((m) => m.name === me.name);
+                                                                                                                                                                                                                                                                const sent = t.reqs.some((r) => sameTeamPerson(r, me));
+                                                                                                                                                                                                                                                                        const inIt = t.members.some((m) => sameTeamPerson(m, me));
                                                                                                                                                                                                                                                                                 return (
                                                                                                                                                                                                                                                                                           <div key={t.id} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginTop: 8, padding: 8, border: "1px solid #2e4a38", borderRadius: 8, gap: 8 }}>
                                                                                                                                                                                                                                                                                                       <div style={{ display: "flex", alignItems: "center", gap: 8 }}>

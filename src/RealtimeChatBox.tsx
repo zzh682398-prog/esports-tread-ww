@@ -22,7 +22,9 @@ import {
   Mic,
   Paperclip,
   Pin,
+  Plus,
   Send,
+  Sparkles,
   Square,
   Trash2,
   X,
@@ -37,6 +39,20 @@ import {
   VoiceMessageBubble,
 } from "./chatMediaTools";
 import { uploadChatBlob } from "./chatStorageUpload";
+import {
+  getChatTheme,
+  loadLocalChatTheme,
+  saveUserChatTheme,
+  syncLoadChatTheme,
+  type ChatThemeId,
+} from "./chatThemes";
+import {
+  ChatBubbleDecor,
+  ChatIdleStage,
+  ChatThemePickerModal,
+  ChatThemeStyles,
+  ThemeMascot,
+} from "./ChatFrameArt";
 
 export type MentionEntry = { name: string; role: string; logo?: string };
 
@@ -60,8 +76,32 @@ type Props = {
 
 const EMOJIS = ["👍", "🔥", "❤️", "✅"];
 const DEFAULT_QUICK = ["ID?", "Pass?", "Ready", "Join Room"];
-const fmtDT = (at?: number) =>
-  at ? new Date(at).toLocaleString("en-GB", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" }) : "";
+const fmtDT = (at?: number) => {
+  if (!at) return "";
+  const d = new Date(at);
+  const now = new Date();
+  const sameDay =
+    d.getFullYear() === now.getFullYear() &&
+    d.getMonth() === now.getMonth() &&
+    d.getDate() === now.getDate();
+  const timeStr = d.toLocaleTimeString("en-US", {
+    hour: "numeric",
+    minute: "2-digit",
+    hour12: true,
+  });
+  if (sameDay) return timeStr;
+  const dateStr = d.toLocaleDateString("en-US", { day: "numeric", month: "short" });
+  return `${dateStr}, ${timeStr}`;
+};
+const safeKeyOf = (k?: string) => String(k || "anon").trim().toLowerCase().replace(/[^a-zA-Z0-9_-]/g, "_");
+const previewLabel = (opts: { text?: string; mediaKind?: string; fileName?: string }) => {
+  const t = String(opts.text || "").trim();
+  if (t) return t.slice(0, 120);
+  if (opts.mediaKind === "audio") return "Voice message";
+  if (opts.mediaKind === "image") return "Photo";
+  if (opts.mediaKind === "file") return opts.fileName || "Attachment";
+  return "";
+};
 const fmtRecTime = (sec: number) =>
   `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, "0")}`;
 const toUrl = (b: Blob) =>
@@ -140,8 +180,15 @@ export default function RealtimeChatBox({
   const [typing, setTyping] = useState<string[]>([]);
   const [queue, setQueue] = useState<ChatMsg[]>([]);
   const [errText, setErrText] = useState("");
+  const [themeId, setThemeId] = useState<ChatThemeId>(() => loadLocalChatTheme(meKey));
+  const [plusOpen, setPlusOpen] = useState(false);
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const [inputFocused, setInputFocused] = useState(false);
+  const [idleAway, setIdleAway] = useState(true);
 
   const listRef = useRef<HTMLDivElement | null>(null);
+  const inputRef = useRef<HTMLInputElement | null>(null);
+  const idleTimerRef = useRef<number | null>(null);
   const tTimer = useRef<number | null>(null);
   const recRef = useRef<MediaRecorder | null>(null);
   const recStreamRef = useRef<MediaStream | null>(null);
@@ -155,16 +202,21 @@ export default function RealtimeChatBox({
   const canSeeDeleted = isOwnerViewer || role.toLowerCase() === "owner";
   const quickList = quickReplies || DEFAULT_QUICK;
 
-  const { msgCol, metaDoc, typingCol } = useMemo(() => {
+  const safeReadKey = useMemo(() => safeKeyOf(meKey), [meKey]);
+  const { msgCol, metaDoc, typingCol, threadDoc, isInboxThread } = useMemo(() => {
     const segs = basePath.split("/").filter(Boolean);
     const root = segs[0] || "chats";
     const rest = segs.slice(1);
+    const isInbox = (root === "directChats" || root === "groupChats") && rest.length === 1;
     return {
       msgCol: collection(db, root, ...rest, "messages"),
       metaDoc: doc(db, root, ...rest, "meta", meKey || "anon"),
       typingCol: collection(db, root, ...rest, "typing"),
+      threadDoc: isInbox ? doc(db, root, rest[0]) : null,
+      isInboxThread: isInbox,
     };
   }, [basePath, meKey]);
+  const lastSyncedAtRef = useRef(0);
 
   const cleanupRecVisuals = () => {
     if (recTimerRef.current) {
@@ -194,6 +246,40 @@ export default function RealtimeChatBox({
     }
   }, [basePath]);
 
+  useEffect(() => {
+    setThemeId(loadLocalChatTheme(meKey));
+    let cancelled = false;
+    syncLoadChatTheme(meKey).then((remote) => {
+      if (!cancelled && remote) setThemeId(remote);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [meKey]);
+
+  const activeTheme = useMemo(() => getChatTheme(themeId), [themeId]);
+
+  const scheduleIdleStage = (ms = 3200) => {
+    if (idleTimerRef.current) window.clearTimeout(idleTimerRef.current);
+    idleTimerRef.current = window.setTimeout(() => {
+      setIdleAway(true);
+    }, ms);
+  };
+
+  useEffect(() => {
+    return () => {
+      if (idleTimerRef.current) window.clearTimeout(idleTimerRef.current);
+    };
+  }, []);
+
+  const handleSelectTheme = (nextId: ChatThemeId) => {
+    setThemeId(nextId);
+    void saveUserChatTheme(meKey, nextId);
+  };
+
+  const showIdleOverlay =
+    activeTheme.id !== "none" && !text.trim() && (!inputFocused || idleAway);
+
   const toggleMute = () =>
     setMuted((m) => {
       const n = !m;
@@ -209,7 +295,13 @@ export default function RealtimeChatBox({
   useEffect(() => {
     const readStamp = Date.now();
     onUnread?.(0);
-    setDoc(metaDoc, { lastReadAt: readStamp, name: meName }, { merge: true }).catch(() => {});
+    const markThreadRead = (stamp: number) => {
+      setDoc(metaDoc, { lastReadAt: stamp, name: meName }, { merge: true }).catch(() => {});
+      if (isInboxThread && threadDoc) {
+        setDoc(threadDoc, { lastReadBy: { [safeReadKey]: stamp } }, { merge: true }).catch(() => {});
+      }
+    };
+    markThreadRead(readStamp);
     const u1 = onSnapshot(
       query(msgCol, orderBy("at", "desc"), limit(40)),
       (s) => {
@@ -218,6 +310,28 @@ export default function RealtimeChatBox({
         setCursor(s.docs[s.docs.length - 1] || null);
         const unreadCount = rows.filter((r) => (r.at || 0) > readStamp && r.senderKey !== meKey).length;
         onUnread?.(muted ? 0 : unreadCount);
+        const latestVisible = [...rows].reverse().find((r) => !r.deleted && r.senderKey !== "system");
+        if (isInboxThread && threadDoc && latestVisible && (latestVisible.at || 0) > lastSyncedAtRef.current) {
+          lastSyncedAtRef.current = latestVisible.at || 0;
+          setDoc(
+            threadDoc,
+            {
+              lastMsg: previewLabel({
+                text: latestVisible.text,
+                mediaKind: latestVisible.mediaKind || (latestVisible.audioUrl ? "audio" : latestVisible.imgUrl ? "image" : latestVisible.fileUrl ? "file" : "none"),
+                fileName: latestVisible.fileName,
+              }),
+              lastMsgKind: latestVisible.mediaKind || (latestVisible.audioUrl ? "audio" : latestVisible.imgUrl ? "image" : latestVisible.fileUrl ? "file" : "text"),
+              lastMsgAt: latestVisible.at || Date.now(),
+              lastMsgSenderKey: latestVisible.senderKey || "",
+              lastMsgSenderName: latestVisible.sender || "",
+              lastReadBy: { [safeReadKey]: Math.max(Date.now(), latestVisible.at || 0) },
+            },
+            { merge: true }
+          ).catch(() => {});
+        } else if (isInboxThread && threadDoc && rows.length > 0) {
+          setDoc(threadDoc, { lastReadBy: { [safeReadKey]: Date.now() } }, { merge: true }).catch(() => {});
+        }
         rows.forEach((r) => {
           if (r.senderKey !== meKey && !r.deleted && r.senderKey !== "system" && !(r.seenBy || []).includes(meKey)) {
             updateDoc(doc(msgCol, r.id), {
@@ -247,7 +361,7 @@ export default function RealtimeChatBox({
       u1();
       u2();
     };
-  }, [basePath, meKey, muted, msgCol, metaDoc, typingCol, meName]);
+  }, [basePath, meKey, muted, msgCol, metaDoc, typingCol, meName, threadDoc, isInboxThread, safeReadKey]);
 
   const loadOlder = async () => {
     if (!cursor || loadingOlder) return;
@@ -326,6 +440,7 @@ export default function RealtimeChatBox({
       reactions: {},
       seenBy: [meKey || "anon"],
       seenDetails: { [meKey || "anon"]: { key: meKey || "anon", name: meName || "Player", at: now } },
+      chatTheme: themeId,
     };
     if (reply && !isRetry) {
       payload.replyTo = {
@@ -355,7 +470,28 @@ export default function RealtimeChatBox({
       setText("");
       setReply(null);
       setPopupMsg(null);
-      setDoc(metaDoc, { lastReadAt: Date.now() }, { merge: true }).catch(() => {});
+      const sentStamp = Date.now();
+      setDoc(metaDoc, { lastReadAt: sentStamp }, { merge: true }).catch(() => {});
+      if (isInboxThread && threadDoc && !(editId && !isRetry)) {
+        const mKind = String(payload.mediaKind || "none");
+        lastSyncedAtRef.current = now;
+        setDoc(
+          threadDoc,
+          {
+            lastMsg: previewLabel({
+              text: clean,
+              mediaKind: mKind,
+              fileName: String(payload.fileName || ""),
+            }),
+            lastMsgKind: mKind === "none" ? "text" : mKind,
+            lastMsgAt: now,
+            lastMsgSenderKey: meKey || "anon",
+            lastMsgSenderName: meName || "Player",
+            lastReadBy: { [safeReadKey]: Math.max(sentStamp, now) },
+          },
+          { merge: true }
+        ).catch(() => {});
+      }
       onAfterSend?.();
     } catch (e: unknown) {
       const err = e as { code?: string };
@@ -547,6 +683,7 @@ export default function RealtimeChatBox({
       <style>{`
         @keyframes etRecPulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
       `}</style>
+      <ChatThemeStyles />
       <ChatUtilityBar search={search} setSearch={setSearch} muted={muted} onToggleMute={toggleMute} />
       {pinned && (
         <div
@@ -593,7 +730,8 @@ export default function RealtimeChatBox({
           overflowY: "auto",
           display: "grid",
           alignContent: "start",
-          gap: 9,
+          gap: 16,
+          paddingTop: 14,
           paddingRight: 2,
           paddingBottom: 6,
         }}
@@ -629,6 +767,8 @@ export default function RealtimeChatBox({
           const hasDelivered = (m.seenBy?.length || 0) > 1;
           const isVoiceOnly = Boolean(m.audioUrl) && !m.text && !m.imgUrl && !m.fileUrl;
           const isImgOnly = Boolean(m.imgUrl) && !m.text && !m.audioUrl && !m.fileUrl;
+          const hasCustomFrame = Boolean(!m.deleted && m.chatTheme && m.chatTheme !== "none");
+          const msgTheme = hasCustomFrame ? getChatTheme(m.chatTheme) : null;
 
           return (
             <div key={m.id} style={{ display: "flex", gap: 7, flexDirection: mine ? "row-reverse" : "row", alignItems: "flex-end" }}>
@@ -638,14 +778,15 @@ export default function RealtimeChatBox({
                   height: 28,
                   borderRadius: 999,
                   overflow: "hidden",
-                  border: `1.5px solid ${ring}`,
+                  border: `1.5px solid ${msgTheme ? msgTheme.accent : ring}`,
                   display: "grid",
                   placeItems: "center",
                   fontSize: 10,
                   fontWeight: 900,
-                  color: "#6ee7b7",
+                  color: msgTheme ? msgTheme.textAccent : "#6ee7b7",
                   background: "#0b1612",
                   flexShrink: 0,
+                  boxShadow: msgTheme ? `0 0 10px ${msgTheme.cornerGlow}` : undefined,
                 }}
               >
                 {m.avatar?.startsWith("http") ? (
@@ -658,25 +799,35 @@ export default function RealtimeChatBox({
               <div
                 onClick={() => !m.deleted && canSend && setPopupMsg(m)}
                 style={{
+                  position: "relative",
                   maxWidth: "83%",
                   padding: isImgOnly && !m.deleted ? "5px" : isVoiceOnly && !m.deleted ? "7px 8px" : "8px 11px",
                   borderRadius: mine ? "18px 18px 5px 18px" : "18px 18px 18px 5px",
                   background:
                     m.deleted && canSeeDeleted
                       ? "linear-gradient(135deg,rgba(127,29,29,0.28),rgba(69,10,10,0.22))"
-                      : mine
-                        ? "linear-gradient(135deg, rgba(16,185,129,0.26), rgba(6,182,212,0.16))"
-                        : "linear-gradient(135deg, rgba(255,255,255,0.095), rgba(255,255,255,0.045))",
+                      : msgTheme
+                        ? mine
+                          ? msgTheme.bubbleMineBg
+                          : msgTheme.bubbleOtherBg
+                        : mine
+                          ? "linear-gradient(135deg, rgba(16,185,129,0.26), rgba(6,182,212,0.16))"
+                          : "linear-gradient(135deg, rgba(255,255,255,0.095), rgba(255,255,255,0.045))",
                   border:
                     m.deleted && canSeeDeleted
                       ? "1px dashed rgba(248,113,113,0.52)"
-                      : `1px solid ${mine ? "rgba(52,211,153,0.42)" : "rgba(255,255,255,0.1)"}`,
-                  boxShadow: "0 6px 20px rgba(0,0,0,0.22)",
+                      : msgTheme
+                        ? mine
+                          ? msgTheme.bubbleMineBorder
+                          : msgTheme.bubbleOtherBorder
+                        : `1px solid ${mine ? "rgba(52,211,153,0.42)" : "rgba(255,255,255,0.1)"}`,
+                  boxShadow: msgTheme ? `${msgTheme.glow}, 0 6px 20px rgba(0,0,0,0.28)` : "0 6px 20px rgba(0,0,0,0.22)",
                   cursor: !m.deleted && canSend ? "pointer" : "default",
                   display: "grid",
                   gap: 5,
                 }}
               >
+                {msgTheme && !isImgOnly && <ChatBubbleDecor theme={msgTheme} mine={mine} />}
                 {m.replyTo && (!m.deleted || canSeeDeleted) && (
                   <div style={{ fontSize: 9.5, borderLeft: "2.5px solid #34d399", paddingLeft: 6, color: "#a7f3d0", opacity: 0.9 }}>
                     <b>{m.replyTo.sender}:</b> {m.replyTo.text}
@@ -1067,65 +1218,238 @@ export default function RealtimeChatBox({
               </button>
             </div>
           ) : (
-            /* Premium Messenger Icon Composer */
-            <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
-              <label
-                title="Attach photo"
-                style={{
-                  width: 34,
-                  height: 34,
-                  borderRadius: 999,
-                  border: "1px solid rgba(52,211,153,0.34)",
-                  background: "rgba(16,185,129,0.12)",
-                  color: "#6ee7b7",
-                  display: "grid",
-                  placeItems: "center",
-                  cursor: "pointer",
-                  flexShrink: 0,
-                }}
-              >
-                <ImageIcon size={16} />
-                <input
-                  type="file"
-                  accept="image/*"
-                  hidden
-                  onChange={async (e) => {
-                    const f = e.target.files?.[0];
-                    if (f) setDraftImg(await compressTo150Kb(f));
-                    e.target.value = "";
+            /* Premium Messenger Composer with + Menu & Live Idle Character Stage */
+            <div style={{ position: "relative", display: "flex", gap: 6, alignItems: "center" }}>
+              {/* Popover + Menu */}
+              {plusOpen && (
+                <div
+                  style={{
+                    position: "absolute",
+                    left: 0,
+                    bottom: "calc(100% + 8px)",
+                    zIndex: 1700,
+                    width: 224,
+                    padding: 8,
+                    borderRadius: 16,
+                    background: "rgba(8,14,12,0.98)",
+                    border: `1px solid ${activeTheme.id !== "none" ? activeTheme.accent : "rgba(52,211,153,0.45)"}`,
+                    boxShadow: "0 18px 40px rgba(0,0,0,0.82)",
+                    backdropFilter: "blur(10px)",
+                    display: "grid",
+                    gap: 4,
                   }}
-                />
-              </label>
+                >
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPlusOpen(false);
+                      setPickerOpen(true);
+                    }}
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      gap: 9,
+                      width: "100%",
+                      padding: "9px 10px",
+                      borderRadius: 11,
+                      border: `1px solid ${activeTheme.accent}66`,
+                      background: "rgba(255,255,255,0.05)",
+                      color: activeTheme.textAccent,
+                      fontSize: 11.5,
+                      fontWeight: 900,
+                      cursor: "pointer",
+                      textAlign: "left",
+                    }}
+                  >
+                    {activeTheme.id !== "none" ? (
+                      <ThemeMascot id={activeTheme.id} size={22} />
+                    ) : (
+                      <Sparkles size={17} />
+                    )}
+                    <span style={{ flex: 1, minWidth: 0 }}>
+                      <span style={{ display: "block" }}>Chat Frame & Box</span>
+                      <span style={{ display: "block", fontSize: 9, color: "#94a3b8", fontWeight: 700 }}>
+                        {activeTheme.name} · 16 Themes
+                      </span>
+                    </span>
+                  </button>
 
-              <label
-                title="Attach file"
+                  <label
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      gap: 9,
+                      width: "100%",
+                      padding: "8px 10px",
+                      borderRadius: 11,
+                      background: "rgba(16,185,129,0.08)",
+                      color: "#6ee7b7",
+                      fontSize: 11.5,
+                      fontWeight: 800,
+                      cursor: "pointer",
+                    }}
+                  >
+                    <ImageIcon size={16} />
+                    <span>Attach Photo</span>
+                    <input
+                      type="file"
+                      accept="image/*"
+                      hidden
+                      onChange={async (e) => {
+                        const f = e.target.files?.[0];
+                        if (f) setDraftImg(await compressTo150Kb(f));
+                        e.target.value = "";
+                        setPlusOpen(false);
+                      }}
+                    />
+                  </label>
+
+                  <label
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      gap: 9,
+                      width: "100%",
+                      padding: "8px 10px",
+                      borderRadius: 11,
+                      background: "rgba(14,165,233,0.08)",
+                      color: "#7dd3fc",
+                      fontSize: 11.5,
+                      fontWeight: 800,
+                      cursor: "pointer",
+                    }}
+                  >
+                    <Paperclip size={16} />
+                    <span>Attach File (Max 2MB)</span>
+                    <input
+                      type="file"
+                      hidden
+                      onChange={async (e) => {
+                        const f = e.target.files?.[0];
+                        if (f) {
+                          if (f.size > 2 * 1024 * 1024) setErrText("File must be under 2 MB");
+                          else setDraftFile({ blob: f, url: await toUrl(f), name: f.name, kb: Math.max(1, Math.round(f.size / 1024)) });
+                        }
+                        e.target.value = "";
+                        setPlusOpen(false);
+                      }}
+                    />
+                  </label>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPlusOpen(false);
+                      startRecording();
+                    }}
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      gap: 9,
+                      width: "100%",
+                      padding: "8px 10px",
+                      borderRadius: 11,
+                      border: "none",
+                      background: "rgba(168,85,247,0.1)",
+                      color: "#d8b4fe",
+                      fontSize: 11.5,
+                      fontWeight: 800,
+                      cursor: "pointer",
+                      textAlign: "left",
+                    }}
+                  >
+                    <Mic size={16} />
+                    <span>Voice Message</span>
+                  </button>
+                </div>
+              )}
+
+              <button
+                type="button"
+                onClick={() => setPlusOpen((v) => !v)}
+                title="Frames, photo, file & voice"
+                aria-label="Open chat tools menu"
                 style={{
-                  width: 34,
-                  height: 34,
+                  width: 36,
+                  height: 36,
                   borderRadius: 999,
-                  border: "1px solid rgba(56,189,248,0.34)",
-                  background: "rgba(14,165,233,0.12)",
-                  color: "#7dd3fc",
+                  border: `1.5px solid ${plusOpen || activeTheme.id !== "none" ? activeTheme.accent : "rgba(52,211,153,0.4)"}`,
+                  background: plusOpen ? activeTheme.accent : "rgba(255,255,255,0.06)",
+                  color: plusOpen ? "#041008" : activeTheme.textAccent,
                   display: "grid",
                   placeItems: "center",
                   cursor: "pointer",
                   flexShrink: 0,
+                  transform: plusOpen ? "rotate(45deg)" : "rotate(0deg)",
+                  transition: "transform 160ms ease, background 160ms ease",
+                  boxShadow: activeTheme.id !== "none" ? `0 0 12px ${activeTheme.cornerGlow}` : "none",
                 }}
               >
-                <Paperclip size={16} />
+                <Plus size={18} strokeWidth={2.6} />
+              </button>
+
+              {/* Themed Typing Box with Idle Shadow Character Stage */}
+              <div
+                onClick={() => inputRef.current?.focus()}
+                style={{
+                  position: "relative",
+                  flex: 1,
+                  minWidth: 0,
+                  height: 38,
+                  borderRadius: 999,
+                  background: activeTheme.inputBg,
+                  border: activeTheme.inputBorder,
+                  boxShadow: activeTheme.id !== "none" ? activeTheme.glow : "none",
+                  display: "flex",
+                  alignItems: "center",
+                  overflow: "hidden",
+                }}
+              >
                 <input
-                  type="file"
-                  hidden
-                  onChange={async (e) => {
-                    const f = e.target.files?.[0];
-                    if (f) {
-                      if (f.size > 2 * 1024 * 1024) setErrText("File must be under 2 MB");
-                      else setDraftFile({ blob: f, url: await toUrl(f), name: f.name, kb: Math.max(1, Math.round(f.size / 1024)) });
-                    }
-                    e.target.value = "";
+                  ref={inputRef}
+                  value={text}
+                  onFocus={() => {
+                    setInputFocused(true);
+                    setIdleAway(false);
+                    setPlusOpen(false);
+                    scheduleIdleStage(3600);
+                  }}
+                  onBlur={() => {
+                    setInputFocused(false);
+                    if (idleTimerRef.current) window.clearTimeout(idleTimerRef.current);
+                    setIdleAway(true);
+                  }}
+                  onChange={(e) => {
+                    setText(e.target.value);
+                    setIdleAway(false);
+                    pulseTyping();
+                    scheduleIdleStage(3200);
+                  }}
+                  onKeyDown={(e) => e.key === "Enter" && send()}
+                  placeholder={
+                    showIdleOverlay
+                      ? ""
+                      : editId
+                        ? "Edit message..."
+                        : mentionDirectory?.length
+                          ? "Message or @mention..."
+                          : "Message..."
+                  }
+                  style={{
+                    position: "relative",
+                    zIndex: 1,
+                    width: "100%",
+                    height: "100%",
+                    padding: "0 14px",
+                    border: "none",
+                    outline: "none",
+                    background: "transparent",
+                    color: "#fff",
+                    fontSize: 12,
                   }}
                 />
-              </label>
+                <ChatIdleStage theme={activeTheme} active={showIdleOverlay} />
+              </div>
 
               <button
                 type="button"
@@ -1147,26 +1471,6 @@ export default function RealtimeChatBox({
                 <Mic size={16} />
               </button>
 
-              <input
-                value={text}
-                onChange={(e) => {
-                  setText(e.target.value);
-                  pulseTyping();
-                }}
-                onKeyDown={(e) => e.key === "Enter" && send()}
-                placeholder={editId ? "Edit message..." : mentionDirectory?.length ? "Message or @mention..." : "Message..."}
-                style={{
-                  flex: 1,
-                  minWidth: 0,
-                  padding: "9px 13px",
-                  borderRadius: 999,
-                  border: "1px solid rgba(52,211,153,0.35)",
-                  background: "#060d0a",
-                  color: "#fff",
-                  fontSize: 12,
-                }}
-              />
-
               <button
                 type="button"
                 onClick={() => send()}
@@ -1176,13 +1480,13 @@ export default function RealtimeChatBox({
                   height: 36,
                   borderRadius: 999,
                   border: "none",
-                  background: "linear-gradient(135deg,#10b981,#06b6d4)",
-                  color: "#03110c",
+                  background: activeTheme.sendBg,
+                  color: activeTheme.sendFg,
                   display: "grid",
                   placeItems: "center",
                   cursor: "pointer",
                   flexShrink: 0,
-                  boxShadow: "0 0 14px rgba(16,185,129,0.35)",
+                  boxShadow: activeTheme.id !== "none" ? activeTheme.glow : "0 0 14px rgba(16,185,129,0.35)",
                 }}
               >
                 {editId ? <Check size={17} /> : <Send size={16} />}
@@ -1197,6 +1501,13 @@ export default function RealtimeChatBox({
           </div>
         )
       )}
+
+      <ChatThemePickerModal
+        open={pickerOpen}
+        selectedId={themeId}
+        onSelect={handleSelectTheme}
+        onClose={() => setPickerOpen(false)}
+      />
     </div>
   );
 }

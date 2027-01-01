@@ -8,7 +8,7 @@ import { OWNER_EMAIL, resolveStaffRole, type StaffRole } from "./modService";
 import RealtimeChatBox from "./RealtimeChatBox";
 import CallBar from "./CallBar";
 import SupportCenter from "./SupportCenter";
-import type { Team } from "./teamTypes";
+import { sameTeamPerson, type Team } from "./teamTypes";
 import TourneyDepositBox from "./TourneyDepositBox";
 import { verifyHostPass } from "./TourneyExtras";
 import { HostCreateForm, ManualJoinForm } from "./TourneyForms";
@@ -71,7 +71,7 @@ const [prizeDist, setPrizeDist] = useState<Record<string, string>>({});
                                                         const emailLow = (user.email || "").toLowerCase();
                                                           const isStaff = role === "owner" || role === "moderator" || role === "admin" || role === "host" || emailLow === OWNER_EMAIL.toLowerCase();
                                                             const canAdj = role === "owner" || role === "moderator" || emailLow === OWNER_EMAIL.toLowerCase();
-                                                              const myTeam = teams.find((t) => t.members?.some((x) => [x.name, x.username].some((v) => v?.toLowerCase() === me)));
+                                                              const myTeam = teams.find((t) => Array.isArray(t.members) && t.members.some((x) => sameTeamPerson(x, user)));
                                                                 const isHost = (t: Tourney) => Boolean(t.host && t.host.trim().toLowerCase() === me);
                                                                   const joined = (t: Tourney) => (Array.isArray(t.slots) ? t.slots : []).some((s) => s.leader?.toLowerCase() === me || s.walletKey?.toLowerCase() === wKey || (myTeam?.name && s.teamName?.toLowerCase() === myTeam.name.toLowerCase()));
 

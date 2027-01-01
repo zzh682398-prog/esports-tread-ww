@@ -1,7 +1,7 @@
 import { doc, getDoc, setDoc } from "firebase/firestore";
 import { db } from "./firebase";
 import { OWNER_EMAIL } from "./modService";
-import type { Member, Team } from "./teamTypes";
+import { sameTeamPerson, type Member, type Team } from "./teamTypes";
 
 export type TeamTourneyPointRow = {
   rank: number;
@@ -72,11 +72,7 @@ export function buildTeamTourneyDocId(tourneyId: number | string, teamName: stri
 }
 
 export function sameTeamMember(a?: ViewerIdentity | null, b?: ViewerIdentity | null): boolean {
-  if (!a || !b) return false;
-  if (a.uid && b.uid && norm(a.uid) === norm(b.uid)) return true;
-  if (a.email && b.email && norm(a.email) === norm(b.email)) return true;
-  if (a.username && b.username && norm(a.username) === norm(b.username)) return true;
-  return Boolean(norm(a.name) && norm(a.name) === norm(b.name));
+  return sameTeamPerson(a, b);
 }
 
 /**

@@ -19,6 +19,7 @@ import {
   Search,
   Settings,
   Shield,
+  SquarePen,
   Trash2,
   UserCheck,
   UserMinus,
@@ -33,7 +34,7 @@ import RealtimeChatBox from "./RealtimeChatBox";
 import { SocialLogo, type AppName } from "./SocialLogo";
 import { sendUserNotification } from "./notificationService";
 
-type Tab = "chats" | "friends" | "requests" | "groups";
+type Tab = "all" | "unread" | "groups" | "friends" | "requests";
 type UserProfile = Record<string, any> & { docId: string };
 type FriendReq = {
   id: string;
@@ -66,18 +67,105 @@ type GroupChat = {
   members: string[];
   memberNames: Record<string, string>;
   at: number;
+  lastMsg?: string;
+  lastMsgKind?: string;
+  lastMsgAt?: number;
+  lastMsgSenderKey?: string;
+  lastMsgSenderName?: string;
+  lastReadBy?: Record<string, number>;
+};
+type DirectMeta = {
+  id: string;
+  lastMsg?: string;
+  lastMsgKind?: string;
+  lastMsgAt?: number;
+  lastMsgSenderKey?: string;
+  lastMsgSenderName?: string;
+  lastReadBy?: Record<string, number>;
+};
+type ChatNote = {
+  id: string;
+  key: string;
+  name: string;
+  text: string;
+  at: number;
 };
 type ActiveThread =
   | { kind: "dm"; pairId: string; peerKey: string; title: string; pic?: string; basePath: string; callScope: string }
   | { kind: "group"; groupId: string; title: string; memberCount: number; basePath: string; callScope: string };
 
 const norm = (s?: string) => String(s || "").trim().toLowerCase();
+const safeKeyOf = (s?: string) => norm(s || "anon").replace(/[^a-zA-Z0-9_-]/g, "_");
 const makePairId = (a: string, b: string) => [norm(a), norm(b)].sort().join("__");
 const getGroupAdmins = (g: GroupChat): string[] => {
   const list = Array.isArray(g.adminKeys) ? g.adminKeys.map(norm).filter(Boolean) : [];
   const creator = norm(g.createdBy);
   if (creator && !list.includes(creator)) return [creator, ...list];
   return list;
+};
+
+/** Strictly 12-hour AM/PM timestamp (never 24h) */
+const fmtChatTime12h = (ts?: number): string => {
+  if (!ts) return "";
+  const d = new Date(ts);
+  const now = new Date();
+  const sameDay =
+    d.getFullYear() === now.getFullYear() &&
+    d.getMonth() === now.getMonth() &&
+    d.getDate() === now.getDate();
+  if (sameDay) {
+    return d.toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit", hour12: true });
+  }
+  const yday = new Date(now);
+  yday.setDate(now.getDate() - 1);
+  if (
+    d.getFullYear() === yday.getFullYear() &&
+    d.getMonth() === yday.getMonth() &&
+    d.getDate() === yday.getDate()
+  ) {
+    return "Yesterday";
+  }
+  const diffDays = (now.getTime() - d.getTime()) / 86400000;
+  if (diffDays >= 0 && diffDays < 7) {
+    return d.toLocaleDateString("en-US", { weekday: "short" });
+  }
+  return d.toLocaleDateString("en-US", { day: "numeric", month: "short" });
+};
+
+const fmtExact12h = (ts?: number): string => {
+  if (!ts) return "";
+  return new Date(ts).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit", hour12: true });
+};
+
+const formatPreview = (opts: {
+  lastMsg?: string;
+  lastMsgKind?: string;
+  lastMsgSenderKey?: string;
+  lastMsgSenderName?: string;
+  myKey: string;
+  isGroup: boolean;
+  fallback: string;
+}): string => {
+  const senderKey = norm(opts.lastMsgSenderKey);
+  const isMe = Boolean(senderKey && senderKey === norm(opts.myKey));
+  const rawSender = String(opts.lastMsgSenderName || "").trim();
+  const shortSender = rawSender ? rawSender.split(" ")[0] : "Someone";
+  const text = String(opts.lastMsg || "").trim();
+  const kind = String(opts.lastMsgKind || "").toLowerCase();
+
+  if (!text && !kind) return opts.fallback;
+  if (kind === "image" && (!text || text === "Photo")) {
+    return isMe ? "You sent a photo." : `${shortSender} sent a photo.`;
+  }
+  if (kind === "audio" && (!text || text === "Voice message")) {
+    return isMe ? "You sent a voice message." : `${shortSender} sent a voice message.`;
+  }
+  if (kind === "file" && (!text || text === "Attachment")) {
+    return isMe ? "You sent an attachment." : `${shortSender} sent an attachment.`;
+  }
+  if (isMe) return `You: ${text}`;
+  if (opts.isGroup && shortSender) return `${shortSender}: ${text}`;
+  return text || opts.fallback;
 };
 
 function ProfileMeta({ u }: { u: UserProfile }) {
@@ -127,50 +215,88 @@ function ProfileMeta({ u }: { u: UserProfile }) {
   );
 }
 
-function AvatarBadge({ name, pic, size = 44 }: { name: string; pic?: string; size?: number }) {
-  if (pic) {
-    return (
-      <img
-        src={pic}
-        alt={name}
-        style={{
-          width: size,
-          height: size,
-          borderRadius: "50%",
-          objectFit: "cover",
-          border: "2px solid rgba(57,255,20,0.65)",
-          flexShrink: 0,
-        }}
-      />
-    );
-  }
+function AvatarBadge({
+  name,
+  pic,
+  size = 44,
+  online = false,
+  ringColor,
+}: {
+  name: string;
+  pic?: string;
+  size?: number;
+  online?: boolean;
+  ringColor?: string;
+}) {
+  const dotSize = Math.max(10, Math.round(size * 0.25));
   return (
-    <div
-      style={{
-        width: size,
-        height: size,
-        borderRadius: "50%",
-        background: "linear-gradient(135deg, #10b981 0%, #0ea5e9 100%)",
-        color: "#03110c",
-        fontSize: Math.round(size * 0.4),
-        fontWeight: 900,
-        display: "grid",
-        placeItems: "center",
-        flexShrink: 0,
-      }}
-    >
-      {(name || "U")[0]?.toUpperCase()}
+    <div style={{ position: "relative", width: size, height: size, flexShrink: 0 }}>
+      {pic ? (
+        <img
+          src={pic}
+          alt={name}
+          referrerPolicy="no-referrer"
+          style={{
+            width: size,
+            height: size,
+            borderRadius: "50%",
+            objectFit: "cover",
+            border: ringColor ? `2.5px solid ${ringColor}` : "1px solid rgba(255,255,255,0.14)",
+            display: "block",
+          }}
+        />
+      ) : (
+        <div
+          style={{
+            width: size,
+            height: size,
+            borderRadius: "50%",
+            background: "linear-gradient(135deg, #1b2a22 0%, #102430 100%)",
+            border: ringColor ? `2.5px solid ${ringColor}` : "1px solid rgba(255,255,255,0.14)",
+            color: "#e2e8f0",
+            fontSize: Math.round(size * 0.38),
+            fontWeight: 800,
+            display: "grid",
+            placeItems: "center",
+          }}
+        >
+          {(name || "U")[0]?.toUpperCase()}
+        </div>
+      )}
+      {online && (
+        <span
+          aria-label="Active now"
+          style={{
+            position: "absolute",
+            right: 0,
+            bottom: 0,
+            width: dotSize,
+            height: dotSize,
+            borderRadius: "50%",
+            background: "#22c55e",
+            border: "2px solid #050806",
+            boxSizing: "border-box",
+          }}
+        />
+      )}
     </div>
   );
 }
 
 export default function ChatsView({ user }: { user: UserAcc }) {
-  const [tab, setTab] = useState<Tab>("chats");
+  const [tab, setTab] = useState<Tab>("all");
   const [searchQ, setSearchQ] = useState("");
   const [users, setUsers] = useState<UserProfile[]>([]);
   const [friendReqs, setFriendReqs] = useState<FriendReq[]>([]);
   const [msgReqs, setMsgReqs] = useState<MsgReq[]>([]);
   const [groups, setGroups] = useState<GroupChat[]>([]);
+  const [directMetaMap, setDirectMetaMap] = useState<Record<string, DirectMeta>>({});
+  const [chatNotes, setChatNotes] = useState<Record<string, ChatNote>>({});
+  const [presenceMap, setPresenceMap] = useState<Record<string, number>>({});
+  const [noteModalOpen, setNoteModalOpen] = useState(false);
+  const [noteDraft, setNoteDraft] = useState("");
+  const [noteSaving, setNoteSaving] = useState(false);
+  const [nowTick, setNowTick] = useState(() => Date.now());
   const [thread, setThread] = useState<ActiveThread | null>(null);
   const [toast, setToast] = useState("");
 
@@ -191,6 +317,7 @@ export default function ChatsView({ user }: { user: UserAcc }) {
   const [msgReqIntro, setMsgReqIntro] = useState("");
 
   const myKey = norm(user.email || user.username || user.name);
+  const mySafeKey = safeKeyOf(myKey);
   const myProfile = users.find((u) => norm(u.email || u.docId) === myKey);
   const myPic = String(myProfile?.pic || myProfile?.avatar || "");
 
@@ -234,13 +361,98 @@ export default function ChatsView({ user }: { user: UserAcc }) {
           setGroups(
             s.docs
               .map((d) => ({ id: d.id, ...(d.data() as Omit<GroupChat, "id">) }))
-              .sort((a, b) => (b.at || 0) - (a.at || 0))
+              .sort((a, b) => (b.lastMsgAt || b.at || 0) - (a.lastMsgAt || a.at || 0))
           ),
         (err) => setToast(`Groups load failed (${err.code || "error"})`)
+      ),
+      onSnapshot(
+        collection(db, "directChats"),
+        (s) => {
+          const next: Record<string, DirectMeta> = {};
+          s.docs.forEach((d) => {
+            next[d.id] = { id: d.id, ...(d.data() as Omit<DirectMeta, "id">) };
+          });
+          setDirectMetaMap(next);
+        },
+        () => {}
+      ),
+      onSnapshot(
+        collection(db, "chatNotes"),
+        (s) => {
+          const next: Record<string, ChatNote> = {};
+          s.docs.forEach((d) => {
+            const data = d.data() as Omit<ChatNote, "id">;
+            if (data?.text && String(data.text).trim()) {
+              next[norm(data.key || d.id)] = { id: d.id, ...data };
+            }
+          });
+          setChatNotes(next);
+        },
+        () => {}
+      ),
+      onSnapshot(
+        collection(db, "chatPresence"),
+        (s) => {
+          const next: Record<string, number> = {};
+          s.docs.forEach((d) => {
+            const data = d.data() as { key?: string; at?: number };
+            const k = norm(data?.key || d.id);
+            if (k && data?.at) next[k] = Number(data.at);
+          });
+          setPresenceMap(next);
+        },
+        () => {}
       ),
     ];
     return () => unsubs.forEach((u) => u());
   }, []);
+
+  // Real online presence heartbeat (only counts active within 2.5 minutes)
+  useEffect(() => {
+    if (!myKey) return;
+    const ping = () => {
+      const stamp = Date.now();
+      setNowTick(stamp);
+      setDoc(
+        doc(db, "chatPresence", mySafeKey),
+        { key: myKey, name: user.name || myKey, at: stamp },
+        { merge: true }
+      ).catch(() => {});
+    };
+    ping();
+    const id = window.setInterval(ping, 60_000);
+    return () => window.clearInterval(id);
+  }, [myKey, mySafeKey, user.name]);
+
+  const isOnline = (key: string) => {
+    const seenAt = presenceMap[norm(key)] || 0;
+    return seenAt > 0 && nowTick - seenAt < 150_000;
+  };
+
+  const saveMyNote = async () => {
+    if (noteSaving || !myKey) return;
+    const clean = noteDraft.trim().slice(0, 42);
+    setNoteSaving(true);
+    try {
+      if (!clean) {
+        await deleteDoc(doc(db, "chatNotes", mySafeKey));
+        setToast("Note মুছে ফেলা হয়েছে।");
+      } else {
+        await setDoc(doc(db, "chatNotes", mySafeKey), {
+          key: myKey,
+          name: user.name || myKey,
+          text: clean,
+          at: Date.now(),
+        });
+        setToast("আপনার note আপডেট হয়েছে!");
+      }
+      setNoteModalOpen(false);
+    } catch (err: any) {
+      setToast(`Note save failed (${err?.code || "error"})`);
+    } finally {
+      setNoteSaving(false);
+    }
+  };
 
   useEffect(() => {
     if (!toast) return;
@@ -650,6 +862,110 @@ export default function ChatsView({ user }: { user: UserAcc }) {
       setGrpBusy(false);
     }
   };
+
+  const inboxRows = useMemo(() => {
+    type Row = {
+      id: string;
+      kind: "dm" | "group";
+      title: string;
+      pic?: string;
+      preview: string;
+      at: number;
+      unread: boolean;
+      online: boolean;
+      peerKey?: string;
+      group?: GroupChat;
+    };
+    const rows: Row[] = [];
+
+    acceptedChatKeys.forEach((pk) => {
+      const u = findUser(pk);
+      const nm = String(u?.name || pk);
+      const pic = String(u?.pic || u?.avatar || "");
+      const pairId = makePairId(myKey, pk);
+      const meta = directMetaMap[pairId];
+      const reqFallbackAt =
+        friendReqs.find((r) => r.id === pairId)?.at ||
+        msgReqs.find((r) => r.id === pairId)?.at ||
+        0;
+      const lastAt = Number(meta?.lastMsgAt || reqFallbackAt || 0);
+      const myReadAt = Number(meta?.lastReadBy?.[mySafeKey] || 0);
+      const lastSender = norm(meta?.lastMsgSenderKey);
+      const unread = Boolean(meta?.lastMsgAt && lastSender && lastSender !== myKey && lastAt > myReadAt);
+
+      rows.push({
+        id: `dm_${pairId}`,
+        kind: "dm",
+        peerKey: pk,
+        title: nm,
+        pic,
+        preview: formatPreview({
+          lastMsg: meta?.lastMsg,
+          lastMsgKind: meta?.lastMsgKind,
+          lastMsgSenderKey: meta?.lastMsgSenderKey,
+          lastMsgSenderName: meta?.lastMsgSenderName || nm,
+          myKey,
+          isGroup: false,
+          fallback: "Tap to start chatting",
+        }),
+        at: lastAt,
+        unread,
+        online: isOnline(pk),
+      });
+    });
+
+    myGroups.forEach((g) => {
+      const lastAt = Number(g.lastMsgAt || g.at || 0);
+      const myReadAt = Number(g.lastReadBy?.[mySafeKey] || 0);
+      const lastSender = norm(g.lastMsgSenderKey);
+      const unread = Boolean(g.lastMsgAt && lastSender && lastSender !== myKey && lastAt > myReadAt);
+
+      rows.push({
+        id: `grp_${g.id}`,
+        kind: "group",
+        group: g,
+        title: g.name,
+        preview: formatPreview({
+          lastMsg: g.lastMsg,
+          lastMsgKind: g.lastMsgKind,
+          lastMsgSenderKey: g.lastMsgSenderKey,
+          lastMsgSenderName: g.lastMsgSenderName,
+          myKey,
+          isGroup: true,
+          fallback: `${g.members.length} members`,
+        }),
+        at: lastAt,
+        unread,
+        online: false,
+      });
+    });
+
+    return rows.sort((a, b) => (b.at || 0) - (a.at || 0));
+  }, [acceptedChatKeys, users, directMetaMap, friendReqs, msgReqs, myGroups, myKey, mySafeKey, presenceMap, nowTick]);
+
+  const unreadCount = inboxRows.filter((r) => r.unread).length;
+  const visibleInboxRows =
+    tab === "unread"
+      ? inboxRows.filter((r) => r.unread)
+      : tab === "groups"
+        ? inboxRows.filter((r) => r.kind === "group")
+        : inboxRows;
+
+  const activeStripFriends = useMemo(
+    () =>
+      [...myFriendsList].sort((a, b) => {
+        const oa = isOnline(a.key) ? 1 : 0;
+        const ob = isOnline(b.key) ? 1 : 0;
+        if (ob !== oa) return ob - oa;
+        const na = chatNotes[a.key] ? 1 : 0;
+        const nb = chatNotes[b.key] ? 1 : 0;
+        if (nb !== na) return nb - na;
+        return a.name.localeCompare(b.name);
+      }),
+    [myFriendsList, presenceMap, chatNotes, nowTick]
+  );
+
+  const myNote = chatNotes[myKey]?.text || "";
 
   // Full-Screen Active DM or Group Conversation View
   // STRICT EQUAL ACCESS: Every user (including App Owner/Mod/Admin/Host) operates strictly as role="user", isStaff={false}, isOwnerViewer={false}.
@@ -1098,15 +1414,33 @@ export default function ChatsView({ user }: { user: UserAcc }) {
   }
 
   return (
-    <div className="home-wrap">
-      <div className="home-container" style={{ display: "grid", gap: 11 }}>
-        {/* Header */}
-        <div className="home-top" style={{ alignItems: "center" }}>
-          <h1 className="home-welcome" style={{ margin: 0 }}>
-            CHAT<span>'S</span>
+    <div className="home-wrap" style={{ background: "#050806" }}>
+      <div className="home-container" style={{ display: "grid", gap: 12, paddingBottom: 24 }}>
+        {/* Messenger-Style Top Bar */}
+        <div
+          style={{
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            padding: "2px 2px 0",
+          }}
+        >
+          <h1
+            style={{
+              margin: 0,
+              fontSize: 28,
+              fontWeight: 900,
+              letterSpacing: "-0.03em",
+              color: "#f8fafc",
+              lineHeight: 1.1,
+            }}
+          >
+            chats<span style={{ color: "#39ff14" }}>.</span>
           </h1>
           <button
             type="button"
+            aria-label="New Group"
+            title="New Group"
             onClick={() => {
               setGrpName("");
               setGrpPicked([]);
@@ -1114,61 +1448,66 @@ export default function ChatsView({ user }: { user: UserAcc }) {
               setGrpOpen(true);
             }}
             style={{
-              padding: "7px 12px",
+              width: 42,
+              height: 42,
               borderRadius: 999,
-              border: "1px solid rgba(57,255,20,0.5)",
-              background: "linear-gradient(135deg, rgba(57,255,20,0.22), rgba(14,165,233,0.2))",
-              color: "#6ee7b7",
-              fontSize: 11,
-              fontWeight: 900,
-              display: "inline-flex",
-              alignItems: "center",
-              gap: 5,
+              border: "none",
+              background: "rgba(255,255,255,0.08)",
+              color: "#f8fafc",
+              display: "grid",
+              placeItems: "center",
               cursor: "pointer",
             }}
           >
-            <Plus size={14} /> New Group
+            <SquarePen size={19} />
           </button>
         </div>
 
-        {/* Search any member by Main Name */}
+        {/* Clean Dark Search Bar */}
         <div style={{ position: "relative" }}>
           <Search
-            size={15}
-            color="#39ff14"
-            style={{ position: "absolute", left: 12, top: "50%", transform: "translateY(-50%)" }}
+            size={16}
+            color="#94a3b8"
+            style={{ position: "absolute", left: 14, top: "50%", transform: "translateY(-50%)" }}
           />
           <input
             value={searchQ}
             onChange={(e) => setSearchQ(e.target.value)}
-            placeholder="Search member by Main Name (pic, UID, IGN, socials)..."
+            placeholder="Search players or start a chat"
             style={{
               width: "100%",
               boxSizing: "border-box",
-              padding: "10px 34px 10px 36px",
+              padding: "11px 38px 11px 40px",
               borderRadius: 999,
-              border: "1px solid rgba(57,255,20,0.38)",
-              background: "#07100c",
-              color: "#fff",
-              fontSize: 12.5,
+              border: "1px solid rgba(255,255,255,0.07)",
+              background: "#141816",
+              color: "#f8fafc",
+              fontSize: 14,
+              outline: "none",
             }}
           />
           {searchQ && (
             <button
               type="button"
+              aria-label="Clear search"
               onClick={() => setSearchQ("")}
               style={{
                 position: "absolute",
                 right: 10,
                 top: "50%",
                 transform: "translateY(-50%)",
-                background: "transparent",
+                width: 28,
+                height: 28,
+                borderRadius: 999,
+                background: "rgba(255,255,255,0.08)",
                 border: "none",
-                color: "#94a3b8",
+                color: "#cbd5e1",
+                display: "grid",
+                placeItems: "center",
                 cursor: "pointer",
               }}
             >
-              <X size={15} />
+              <X size={14} />
             </button>
           )}
         </div>
@@ -1178,9 +1517,9 @@ export default function ChatsView({ user }: { user: UserAcc }) {
             style={{
               padding: "8px 12px",
               borderRadius: 12,
-              background: "rgba(57,255,20,0.12)",
-              border: "1px solid rgba(57,255,20,0.38)",
-              color: "#6ee7b7",
+              background: "rgba(16,185,129,0.14)",
+              border: "1px solid rgba(52,211,153,0.34)",
+              color: "#a7f3d0",
               fontSize: 12,
               fontWeight: 700,
             }}
@@ -1189,14 +1528,153 @@ export default function ChatsView({ user }: { user: UserAcc }) {
           </div>
         )}
 
+        {/* Horizontal Notes & Active Friends Strip (Messenger Style) */}
+        {!q && (
+          <div
+            style={{
+              display: "flex",
+              gap: 14,
+              overflowX: "auto",
+              padding: "24px 2px 4px",
+              scrollbarWidth: "none",
+            }}
+          >
+            {/* My Note Tile */}
+            <button
+              type="button"
+              onClick={() => {
+                setNoteDraft(myNote);
+                setNoteModalOpen(true);
+              }}
+              style={{
+                position: "relative",
+                display: "flex",
+                flexDirection: "column",
+                alignItems: "center",
+                gap: 6,
+                background: "none",
+                border: "none",
+                padding: 0,
+                width: 68,
+                flexShrink: 0,
+                cursor: "pointer",
+              }}
+            >
+              <span
+                style={{
+                  position: "absolute",
+                  top: -20,
+                  left: "50%",
+                  transform: "translateX(-50%)",
+                  maxWidth: 74,
+                  padding: "3px 8px",
+                  borderRadius: 12,
+                  background: "#1c2220",
+                  border: "1px solid rgba(255,255,255,0.1)",
+                  color: myNote ? "#f8fafc" : "#94a3b8",
+                  fontSize: 9.5,
+                  fontWeight: 600,
+                  whiteSpace: "nowrap",
+                  overflow: "hidden",
+                  textOverflow: "ellipsis",
+                }}
+              >
+                {myNote || "Add note..."}
+              </span>
+              <div style={{ position: "relative" }}>
+                <AvatarBadge name={user.name || "Me"} pic={myPic} size={58} />
+                <span
+                  style={{
+                    position: "absolute",
+                    right: -2,
+                    bottom: 0,
+                    width: 22,
+                    height: 22,
+                    borderRadius: "50%",
+                    background: "#262d2a",
+                    border: "2.5px solid #050806",
+                    color: "#f8fafc",
+                    display: "grid",
+                    placeItems: "center",
+                  }}
+                >
+                  <Plus size={12} />
+                </span>
+              </div>
+              <span style={{ fontSize: 11.5, color: "#cbd5e1", fontWeight: 600, maxWidth: 66, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                {myNote ? "Your note" : "Add note"}
+              </span>
+            </button>
+
+            {/* Friends in Strip */}
+            {activeStripFriends.map((f, idx) => {
+              const online = isOnline(f.key);
+              const note = chatNotes[f.key]?.text || "";
+              const firstName = f.name.split(" ")[0] || f.name;
+              const ringColors = ["#f59e0b", "#0ea5e9", "#10b981", "#ec4899"];
+              const ring = note || online ? ringColors[idx % ringColors.length] : undefined;
+              return (
+                <button
+                  key={f.key}
+                  type="button"
+                  onClick={() => openDirectChat(f.key)}
+                  style={{
+                    position: "relative",
+                    display: "flex",
+                    flexDirection: "column",
+                    alignItems: "center",
+                    gap: 6,
+                    background: "none",
+                    border: "none",
+                    padding: 0,
+                    width: 68,
+                    flexShrink: 0,
+                    cursor: "pointer",
+                  }}
+                >
+                  {note && (
+                    <span
+                      style={{
+                        position: "absolute",
+                        top: -20,
+                        left: "50%",
+                        transform: "translateX(-50%)",
+                        maxWidth: 74,
+                        padding: "3px 8px",
+                        borderRadius: 12,
+                        background: "#1c2220",
+                        border: "1px solid rgba(255,255,255,0.12)",
+                        color: "#f8fafc",
+                        fontSize: 9.5,
+                        fontWeight: 600,
+                        whiteSpace: "nowrap",
+                        overflow: "hidden",
+                        textOverflow: "ellipsis",
+                      }}
+                    >
+                      {note}
+                    </span>
+                  )}
+                  <AvatarBadge name={f.name} pic={f.pic} size={58} online={online} ringColor={ring} />
+                  <span style={{ fontSize: 11.5, color: "#e2e8f0", fontWeight: 600, maxWidth: 66, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                    {firstName}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        )}
+
         {/* Live Search Results */}
         {q && (
-          <div className="guide-card" style={{ display: "grid", gap: 8 }}>
-            <div style={{ fontSize: 11, fontWeight: 900, color: "#7dd3fc" }}>
-              SEARCH RESULTS ({searchResults.length})
+          <div style={{ display: "grid", gap: 6 }}>
+            <div style={{ fontSize: 11.5, fontWeight: 700, color: "#94a3b8", paddingLeft: 4 }}>
+              Search results · {searchResults.length}
             </div>
             {searchResults.length === 0 ? (
-              <div style={{ fontSize: 12, color: "#94a3b8" }}>কোনো member পাওয়া যায়নি।</div>
+              <div style={{ fontSize: 13, color: "#94a3b8", textAlign: "center", padding: 24 }}>
+                কোনো member পাওয়া যায়নি।
+              </div>
             ) : (
               searchResults.map((u) => {
                 const tk = userKey(u);
@@ -1211,21 +1689,19 @@ export default function ChatsView({ user }: { user: UserAcc }) {
                   <div
                     key={u.docId}
                     style={{
-                      padding: 10,
-                      borderRadius: 14,
-                      background: "rgba(255,255,255,0.04)",
-                      border: "1px solid rgba(255,255,255,0.1)",
+                      padding: "10px 4px",
+                      borderBottom: "1px solid rgba(255,255,255,0.06)",
                       display: "grid",
                       gap: 8,
                     }}
                   >
-                    <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-                      <AvatarBadge name={nm} pic={pic} size={46} />
+                    <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
+                      <AvatarBadge name={nm} pic={pic} size={48} online={isOnline(tk)} />
                       <div style={{ minWidth: 0, flex: 1 }}>
-                        <div style={{ fontSize: 13.5, fontWeight: 900, color: "#f8fafc" }}>
+                        <div style={{ fontSize: 14.5, fontWeight: 700, color: "#f8fafc" }}>
                           {nm}{" "}
                           {u.username && (
-                            <span style={{ fontSize: 10.5, color: "#39ff14", fontWeight: 700 }}>
+                            <span style={{ fontSize: 11.5, color: "#94a3b8", fontWeight: 500 }}>
                               @{String(u.username).replace(/^@/, "")}
                             </span>
                           )}
@@ -1234,34 +1710,34 @@ export default function ChatsView({ user }: { user: UserAcc }) {
                       </div>
                     </div>
 
-                    <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                    <div style={{ display: "flex", gap: 8, paddingLeft: 60, flexWrap: "wrap" }}>
                       {isFriend ? (
-                        <span style={{ padding: "5px 10px", borderRadius: 9, background: "rgba(57,255,20,0.14)", color: "#4ade80", fontSize: 11, fontWeight: 800, display: "inline-flex", alignItems: "center", gap: 4 }}>
-                          <UserCheck size={13} /> Friends
+                        <span style={{ padding: "6px 10px", fontSize: 11.5, color: "#4ade80", fontWeight: 700, display: "inline-flex", alignItems: "center", gap: 4 }}>
+                          <UserCheck size={14} /> Friends
                         </span>
                       ) : pendingFr ? (
-                        <span style={{ padding: "5px 10px", borderRadius: 9, background: "rgba(250,204,21,0.14)", color: "#fde047", fontSize: 11, fontWeight: 800 }}>
-                          Request Pending
+                        <span style={{ padding: "6px 10px", fontSize: 11.5, color: "#fde047", fontWeight: 700 }}>
+                          Request sent
                         </span>
                       ) : (
                         <button
                           type="button"
                           onClick={() => sendFriendReq(u)}
                           style={{
-                            padding: "6px 11px",
-                            borderRadius: 9,
+                            padding: "7px 14px",
+                            borderRadius: 999,
                             border: "none",
-                            background: "linear-gradient(135deg,#39ff14,#16a34a)",
+                            background: "#16a34a",
                             color: "#031108",
-                            fontSize: 11,
-                            fontWeight: 900,
+                            fontSize: 12,
+                            fontWeight: 800,
                             display: "inline-flex",
                             alignItems: "center",
-                            gap: 4,
+                            gap: 5,
                             cursor: "pointer",
                           }}
                         >
-                          <UserPlus size={13} /> Add Friend
+                          <UserPlus size={14} /> Add Friend
                         </button>
                       )}
 
@@ -1270,20 +1746,20 @@ export default function ChatsView({ user }: { user: UserAcc }) {
                           type="button"
                           onClick={() => openDirectChat(tk)}
                           style={{
-                            padding: "6px 11px",
-                            borderRadius: 9,
-                            border: "1px solid rgba(56,189,248,0.5)",
-                            background: "rgba(56,189,248,0.16)",
+                            padding: "7px 14px",
+                            borderRadius: 999,
+                            border: "1px solid rgba(56,189,248,0.45)",
+                            background: "rgba(14,165,233,0.16)",
                             color: "#7dd3fc",
-                            fontSize: 11,
-                            fontWeight: 900,
+                            fontSize: 12,
+                            fontWeight: 800,
                             display: "inline-flex",
                             alignItems: "center",
-                            gap: 4,
+                            gap: 5,
                             cursor: "pointer",
                           }}
                         >
-                          <MessageCircle size={13} /> Message / Call
+                          <MessageCircle size={14} /> Message
                         </button>
                       ) : (
                         <button
@@ -1293,20 +1769,20 @@ export default function ChatsView({ user }: { user: UserAcc }) {
                             setMsgReqIntro("");
                           }}
                           style={{
-                            padding: "6px 11px",
-                            borderRadius: 9,
-                            border: "1px solid rgba(56,189,248,0.45)",
-                            background: "rgba(56,189,248,0.14)",
-                            color: "#7dd3fc",
-                            fontSize: 11,
-                            fontWeight: 800,
+                            padding: "7px 14px",
+                            borderRadius: 999,
+                            border: "1px solid rgba(255,255,255,0.16)",
+                            background: "rgba(255,255,255,0.06)",
+                            color: "#f8fafc",
+                            fontSize: 12,
+                            fontWeight: 700,
                             display: "inline-flex",
                             alignItems: "center",
-                            gap: 4,
+                            gap: 5,
                             cursor: "pointer",
                           }}
                         >
-                          <MessageSquarePlus size={13} /> Message Request
+                          <MessageSquarePlus size={14} /> Request
                         </button>
                       )}
                     </div>
@@ -1317,104 +1793,124 @@ export default function ChatsView({ user }: { user: UserAcc }) {
           </div>
         )}
 
-        {/* Messenger Tabs */}
-        <div style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: 6 }}>
+        {/* Filter Bar (All / Unread / Groups / Friends / Requests) */}
+        <div
+          style={{
+            display: "flex",
+            gap: 6,
+            overflowX: "auto",
+            padding: "2px 0",
+            scrollbarWidth: "none",
+          }}
+        >
           {(
             [
-              { k: "chats", label: "Chats" },
-              { k: "friends", label: `Friends (${acceptedFriendKeys.size})` },
+              { k: "all", label: "All" },
+              { k: "unread", label: unreadCount > 0 ? `Unread (${unreadCount})` : "Unread" },
+              { k: "groups", label: "Groups" },
+              { k: "friends", label: "Friends" },
               { k: "requests", label: "Requests", badge: totalIncoming },
-              { k: "groups", label: `Groups (${myGroups.length})` },
             ] as { k: Tab; label: string; badge?: number }[]
-          ).map((t) => (
-            <button
-              key={t.k}
-              type="button"
-              onClick={() => setTab(t.k)}
-              style={{
-                position: "relative",
-                padding: "8px 4px",
-                borderRadius: 12,
-                border: `1px solid ${tab === t.k ? "#39ff14" : "rgba(255,255,255,0.12)"}`,
-                background: tab === t.k ? "rgba(57,255,20,0.18)" : "rgba(255,255,255,0.04)",
-                color: tab === t.k ? "#39ff14" : "#cbd5e1",
-                fontSize: 10.5,
-                fontWeight: 900,
-                cursor: "pointer",
-              }}
-            >
-              {t.label}
-              {t.badge && t.badge > 0 ? (
-                <span
-                  style={{
-                    position: "absolute",
-                    top: -5,
-                    right: -3,
-                    minWidth: 16,
-                    height: 16,
-                    padding: "0 4px",
-                    borderRadius: 999,
-                    background: "#ef4444",
-                    color: "#fff",
-                    fontSize: 9,
-                    fontWeight: 900,
-                    display: "grid",
-                    placeItems: "center",
-                  }}
-                >
-                  {t.badge}
-                </span>
-              ) : null}
-            </button>
-          ))}
+          ).map((t) => {
+            const active = tab === t.k;
+            return (
+              <button
+                key={t.k}
+                type="button"
+                onClick={() => setTab(t.k)}
+                style={{
+                  position: "relative",
+                  flexShrink: 0,
+                  whiteSpace: "nowrap",
+                  padding: "7px 15px",
+                  minHeight: 34,
+                  borderRadius: 999,
+                  border: "none",
+                  background: active ? "rgba(14,165,233,0.22)" : "rgba(255,255,255,0.06)",
+                  color: active ? "#7dd3fc" : "#cbd5e1",
+                  fontSize: 13,
+                  fontWeight: active ? 800 : 600,
+                  cursor: "pointer",
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: 6,
+                }}
+              >
+                <span>{t.label}</span>
+                {t.badge && t.badge > 0 ? (
+                  <span
+                    style={{
+                      minWidth: 18,
+                      height: 18,
+                      padding: "0 5px",
+                      borderRadius: 999,
+                      background: "#ef4444",
+                      color: "#fff",
+                      fontSize: 10,
+                      fontWeight: 900,
+                      display: "grid",
+                      placeItems: "center",
+                      fontVariantNumeric: "tabular-nums",
+                    }}
+                  >
+                    {t.badge}
+                  </span>
+                ) : null}
+              </button>
+            );
+          })}
         </div>
 
-        {/* CHATS TAB */}
-        {tab === "chats" && (
-          <div style={{ display: "grid", gap: 8 }}>
-            {acceptedChatKeys.size === 0 && myGroups.length === 0 ? (
-              <div className="guide-card" style={{ textAlign: "center", color: "#94a3b8", fontSize: 12, padding: 28 }}>
-                উপরে কারও <b>Main Name</b> লিখে সার্চ দিয়ে Friend Request বা Message Request পাঠান অথবা <b>New Group</b> তৈরি করুন!
+        {/* CONVERSATION LIST (All / Unread / Groups) */}
+        {(tab === "all" || tab === "unread" || tab === "groups") && (
+          <div style={{ display: "grid", gap: 2 }}>
+            {tab === "groups" && (
+              <button
+                type="button"
+                onClick={() => {
+                  setGrpName("");
+                  setGrpPicked([]);
+                  setGrpMembersCanAdd(true);
+                  setGrpOpen(true);
+                }}
+                style={{
+                  marginBottom: 6,
+                  padding: "10px 14px",
+                  borderRadius: 14,
+                  border: "1px solid rgba(56,189,248,0.32)",
+                  background: "rgba(14,165,233,0.1)",
+                  color: "#7dd3fc",
+                  fontSize: 13,
+                  fontWeight: 800,
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  gap: 6,
+                  cursor: "pointer",
+                }}
+              >
+                <Plus size={16} /> Create New Group
+              </button>
+            )}
+
+            {visibleInboxRows.length === 0 ? (
+              <div style={{ textAlign: "center", color: "#94a3b8", fontSize: 13, padding: "36px 16px" }}>
+                {tab === "unread"
+                  ? "কোনো আনরিড মেসেজ নেই।"
+                  : tab === "groups"
+                    ? "আপনি এখনো কোনো গ্রুপে নেই। নতুন গ্রুপ তৈরি করুন!"
+                    : "উপরে কারও Main Name লিখে সার্চ দিয়ে chat শুরু করুন বা নতুন Group তৈরি করুন।"}
               </div>
             ) : (
-              <>
-                {Array.from(acceptedChatKeys).map((pk) => {
-                  const u = findUser(pk);
-                  const nm = String(u?.name || pk);
-                  const pic = String(u?.pic || u?.avatar || "");
-                  return (
-                    <button
-                      key={pk}
-                      type="button"
-                      onClick={() => openDirectChat(pk)}
-                      style={{
-                        width: "100%",
-                        textAlign: "left",
-                        padding: 11,
-                        borderRadius: 15,
-                        background: "linear-gradient(155deg, rgba(12,24,18,0.96), rgba(7,14,20,0.96))",
-                        border: "1px solid rgba(57,255,20,0.22)",
-                        display: "flex",
-                        alignItems: "center",
-                        justifyContent: "space-between",
-                        gap: 10,
-                        color: "#f8fafc",
-                        cursor: "pointer",
-                      }}
-                    >
-                      <div style={{ display: "flex", alignItems: "center", gap: 10, minWidth: 0 }}>
-                        <AvatarBadge name={nm} pic={pic} size={42} />
-                        <div style={{ fontSize: 13.5, fontWeight: 900, minWidth: 0 }}>{nm}</div>
-                      </div>
-                      <MessageCircle size={18} color="#39ff14" />
-                    </button>
-                  );
-                })}
-                {myGroups.map((g) => (
-                  <button
-                    key={g.id}
-                    type="button"
-                    onClick={() =>
+              visibleInboxRows.map((row) => (
+                <button
+                  key={row.id}
+                  type="button"
+                  onClick={() => {
+                    if (row.kind === "dm" && row.peerKey) {
+                      openDirectChat(row.peerKey);
+                    } else if (row.kind === "group" && row.group) {
+                      const g = row.group;
                       setThread({
                         kind: "group",
                         groupId: g.id,
@@ -1422,48 +1918,112 @@ export default function ChatsView({ user }: { user: UserAcc }) {
                         memberCount: g.members.length,
                         basePath: `groupChats/${g.id}`,
                         callScope: `grp-${g.id}`,
-                      })
+                      });
                     }
-                    style={{
-                      width: "100%",
-                      textAlign: "left",
-                      padding: 11,
-                      borderRadius: 15,
-                      background: "linear-gradient(155deg, rgba(10,20,30,0.96), rgba(7,14,18,0.96))",
-                      border: "1px solid rgba(56,189,248,0.3)",
-                      display: "flex",
-                      alignItems: "center",
-                      justifyContent: "space-between",
-                      gap: 10,
-                      color: "#f8fafc",
-                      cursor: "pointer",
-                    }}
-                  >
-                    <div style={{ display: "flex", alignItems: "center", gap: 10, minWidth: 0 }}>
-                      <div style={{ width: 42, height: 42, borderRadius: "50%", background: "rgba(56,189,248,0.2)", border: "1.5px solid #38bdf8", display: "grid", placeItems: "center", color: "#7dd3fc", flexShrink: 0 }}>
-                        <Users size={19} />
-                      </div>
-                      <div style={{ minWidth: 0 }}>
-                        <div style={{ fontSize: 13.5, fontWeight: 900 }}>{g.name}</div>
-                        <div style={{ fontSize: 10.5, color: "#7dd3fc" }}>
-                          Group · {g.members.length} members
-                          {getGroupAdmins(g).includes(myKey) ? " · Group Admin" : ""}
-                        </div>
-                      </div>
+                  }}
+                  style={{
+                    width: "100%",
+                    minHeight: 68,
+                    padding: "9px 4px",
+                    border: "none",
+                    borderRadius: 14,
+                    background: "transparent",
+                    display: "flex",
+                    alignItems: "center",
+                    gap: 13,
+                    textAlign: "left",
+                    color: "#f8fafc",
+                    cursor: "pointer",
+                  }}
+                >
+                  {row.kind === "dm" ? (
+                    <AvatarBadge name={row.title} pic={row.pic} size={52} online={row.online} />
+                  ) : (
+                    <div
+                      style={{
+                        width: 52,
+                        height: 52,
+                        borderRadius: "50%",
+                        background: "linear-gradient(135deg, rgba(14,165,233,0.28), rgba(16,185,129,0.22))",
+                        border: "1px solid rgba(56,189,248,0.38)",
+                        display: "grid",
+                        placeItems: "center",
+                        color: "#7dd3fc",
+                        flexShrink: 0,
+                      }}
+                    >
+                      <Users size={22} />
                     </div>
-                    <MessageCircle size={18} color="#38bdf8" />
-                  </button>
-                ))}
-              </>
+                  )}
+
+                  <div style={{ flex: 1, minWidth: 0, display: "grid", gap: 3 }}>
+                    <div style={{ display: "flex", alignItems: "baseline", justifyContent: "space-between", gap: 8 }}>
+                      <span
+                        style={{
+                          fontSize: 15.5,
+                          fontWeight: row.unread ? 800 : 600,
+                          color: row.unread ? "#ffffff" : "#f1f5f9",
+                          overflow: "hidden",
+                          textOverflow: "ellipsis",
+                          whiteSpace: "nowrap",
+                        }}
+                      >
+                        {row.title}
+                      </span>
+                      {row.at > 0 && (
+                        <span
+                          style={{
+                            fontSize: 12,
+                            fontWeight: row.unread ? 700 : 500,
+                            color: row.unread ? "#7dd3fc" : "#94a3b8",
+                            fontVariantNumeric: "tabular-nums",
+                            whiteSpace: "nowrap",
+                            flexShrink: 0,
+                          }}
+                        >
+                          {fmtChatTime12h(row.at)}
+                        </span>
+                      )}
+                    </div>
+
+                    <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+                      <span
+                        style={{
+                          fontSize: 13.5,
+                          fontWeight: row.unread ? 700 : 400,
+                          color: row.unread ? "#f8fafc" : "#94a3b8",
+                          overflow: "hidden",
+                          textOverflow: "ellipsis",
+                          whiteSpace: "nowrap",
+                        }}
+                      >
+                        {row.preview}
+                      </span>
+                      {row.unread && (
+                        <span
+                          aria-label="Unread"
+                          style={{
+                            width: 10,
+                            height: 10,
+                            borderRadius: "50%",
+                            background: "#0ea5e9",
+                            flexShrink: 0,
+                          }}
+                        />
+                      )}
+                    </div>
+                  </div>
+                </button>
+              ))
             )}
           </div>
         )}
 
         {/* FRIENDS TAB */}
         {tab === "friends" && (
-          <div style={{ display: "grid", gap: 8 }}>
+          <div style={{ display: "grid", gap: 4 }}>
             {acceptedFriendKeys.size === 0 ? (
-              <div className="guide-card" style={{ textAlign: "center", color: "#94a3b8", fontSize: 12, padding: 24 }}>
+              <div style={{ textAlign: "center", color: "#94a3b8", fontSize: 13, padding: 28 }}>
                 এখনো কোনো friend নেই। উপরে Main Name লিখে search করুন!
               </div>
             ) : (
@@ -1473,22 +2033,45 @@ export default function ChatsView({ user }: { user: UserAcc }) {
                 const pic = String(u?.pic || u?.avatar || "");
                 const pair = makePairId(myKey, fk);
                 return (
-                  <div key={fk} className="guide-card" style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
-                    <div style={{ display: "flex", alignItems: "center", gap: 9, minWidth: 0 }}>
-                      <AvatarBadge name={nm} pic={pic} size={40} />
+                  <div
+                    key={fk}
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "space-between",
+                      gap: 10,
+                      padding: "10px 4px",
+                      borderBottom: "1px solid rgba(255,255,255,0.06)",
+                    }}
+                  >
+                    <div style={{ display: "flex", alignItems: "center", gap: 11, minWidth: 0 }}>
+                      <AvatarBadge name={nm} pic={pic} size={46} online={isOnline(fk)} />
                       <div style={{ minWidth: 0 }}>
-                        <b style={{ fontSize: 13, color: "#f8fafc" }}>{nm}</b>
+                        <b style={{ fontSize: 14, color: "#f8fafc" }}>{nm}</b>
                         {u && <ProfileMeta u={u} />}
                       </div>
                     </div>
-                    <div style={{ display: "flex", gap: 5, flexShrink: 0 }}>
-                      <button type="button" className="button-submit" style={{ padding: "5px 10px", fontSize: 10.5 }} onClick={() => openDirectChat(fk)}>
+                    <div style={{ display: "flex", gap: 6, flexShrink: 0 }}>
+                      <button
+                        type="button"
+                        onClick={() => openDirectChat(fk)}
+                        style={{
+                          padding: "7px 13px",
+                          borderRadius: 999,
+                          border: "none",
+                          background: "rgba(14,165,233,0.2)",
+                          color: "#7dd3fc",
+                          fontSize: 12,
+                          fontWeight: 800,
+                          cursor: "pointer",
+                        }}
+                      >
                         Chat
                       </button>
                       <button
                         type="button"
                         className="logout-btn"
-                        style={{ padding: "5px 8px", fontSize: 10, color: "#fda4af" }}
+                        style={{ padding: "6px 10px", fontSize: 11, color: "#fda4af" }}
                         onClick={() => deleteDoc(doc(db, "friendRequests", pair))}
                       >
                         Unfriend
@@ -1503,56 +2086,100 @@ export default function ChatsView({ user }: { user: UserAcc }) {
 
         {/* REQUESTS TAB */}
         {tab === "requests" && (
-          <div style={{ display: "grid", gap: 10 }}>
-            <div className="guide-card" style={{ display: "grid", gap: 8 }}>
-              <div style={{ fontSize: 12, fontWeight: 900, color: "#39ff14" }}>
-                FRIEND REQUESTS ({incomingFriendReqs.length})
+          <div style={{ display: "grid", gap: 14 }}>
+            <div style={{ display: "grid", gap: 8 }}>
+              <div style={{ fontSize: 12.5, fontWeight: 800, color: "#6ee7b7", paddingLeft: 2 }}>
+                Friend requests · {incomingFriendReqs.length}
               </div>
               {incomingFriendReqs.length === 0 ? (
-                <div style={{ fontSize: 11.5, color: "#94a3b8" }}>No pending friend requests.</div>
+                <div style={{ fontSize: 12.5, color: "#94a3b8", paddingLeft: 2 }}>No pending friend requests.</div>
               ) : (
                 incomingFriendReqs.map((r) => (
-                  <div key={r.id} style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, padding: 8, borderRadius: 12, background: "rgba(255,255,255,0.04)" }}>
-                    <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                      <AvatarBadge name={r.fromName} pic={r.fromPic} size={36} />
-                      <b style={{ fontSize: 12.5 }}>{r.fromName}</b>
-                    </div>
-                    <div style={{ display: "flex", gap: 5 }}>
-                      <button type="button" onClick={() => decideFriendReq(r, "accepted")} style={{ padding: "5px 10px", borderRadius: 8, border: "none", background: "#22c55e", color: "#031108", fontWeight: 900, fontSize: 11, cursor: "pointer" }}>
-                        <Check size={12} /> Accept
-                      </button>
-                      <button type="button" onClick={() => decideFriendReq(r, "declined")} style={{ padding: "5px 9px", borderRadius: 8, border: "1px solid rgba(248,113,113,0.4)", background: "transparent", color: "#fca5a5", fontWeight: 800, fontSize: 11, cursor: "pointer" }}>
-                        Decline
-                      </button>
-                    </div>
-                  </div>
-                ))
-              )}
-            </div>
-
-            <div className="guide-card" style={{ display: "grid", gap: 8 }}>
-              <div style={{ fontSize: 12, fontWeight: 900, color: "#7dd3fc" }}>
-                MESSAGE REQUESTS ({incomingMsgReqs.length})
-              </div>
-              {incomingMsgReqs.length === 0 ? (
-                <div style={{ fontSize: 11.5, color: "#94a3b8" }}>No pending message requests.</div>
-              ) : (
-                incomingMsgReqs.map((r) => (
-                  <div key={r.id} style={{ display: "grid", gap: 6, padding: 9, borderRadius: 12, background: "rgba(56,189,248,0.08)", border: "1px solid rgba(56,189,248,0.28)" }}>
-                    <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
-                      <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                        <AvatarBadge name={r.fromName} pic={r.fromPic} size={36} />
-                        <div>
-                          <b style={{ fontSize: 12.5 }}>{r.fromName}</b>
-                          <div style={{ fontSize: 11, color: "#cbd5e1" }}>{r.intro || "Wants to message you"}</div>
+                  <div
+                    key={r.id}
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "space-between",
+                      gap: 10,
+                      padding: "10px 4px",
+                      borderBottom: "1px solid rgba(255,255,255,0.06)",
+                    }}
+                  >
+                    <div style={{ display: "flex", alignItems: "center", gap: 10, minWidth: 0 }}>
+                      <AvatarBadge name={r.fromName} pic={r.fromPic} size={44} />
+                      <div style={{ minWidth: 0 }}>
+                        <b style={{ fontSize: 14, color: "#f8fafc" }}>{r.fromName}</b>
+                        <div style={{ fontSize: 11.5, color: "#94a3b8", fontVariantNumeric: "tabular-nums" }}>
+                          {fmtChatTime12h(r.at)} · {fmtExact12h(r.at)}
                         </div>
                       </div>
                     </div>
-                    <div style={{ display: "flex", gap: 6 }}>
-                      <button type="button" onClick={() => decideMsgReq(r, "accepted")} style={{ flex: 1, padding: "6px 10px", borderRadius: 8, border: "none", background: "#38bdf8", color: "#031116", fontWeight: 900, fontSize: 11, cursor: "pointer" }}>
-                        Accept & Open Chat
+                    <div style={{ display: "flex", gap: 6, flexShrink: 0 }}>
+                      <button
+                        type="button"
+                        onClick={() => decideFriendReq(r, "accepted")}
+                        style={{ padding: "7px 12px", borderRadius: 999, border: "none", background: "#22c55e", color: "#031108", fontWeight: 800, fontSize: 11.5, cursor: "pointer" }}
+                      >
+                        Accept
                       </button>
-                      <button type="button" onClick={() => decideMsgReq(r, "declined")} style={{ padding: "6px 10px", borderRadius: 8, border: "1px solid rgba(248,113,113,0.4)", background: "transparent", color: "#fca5a5", fontWeight: 800, fontSize: 11, cursor: "pointer" }}>
+                      <button
+                        type="button"
+                        onClick={() => decideFriendReq(r, "declined")}
+                        style={{ padding: "7px 11px", borderRadius: 999, border: "1px solid rgba(248,113,113,0.4)", background: "transparent", color: "#fca5a5", fontWeight: 700, fontSize: 11.5, cursor: "pointer" }}
+                      >
+                        Decline
+                      </button>
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
+
+            <div style={{ display: "grid", gap: 8 }}>
+              <div style={{ fontSize: 12.5, fontWeight: 800, color: "#7dd3fc", paddingLeft: 2 }}>
+                Message requests · {incomingMsgReqs.length}
+              </div>
+              {incomingMsgReqs.length === 0 ? (
+                <div style={{ fontSize: 12.5, color: "#94a3b8", paddingLeft: 2 }}>No pending message requests.</div>
+              ) : (
+                incomingMsgReqs.map((r) => (
+                  <div
+                    key={r.id}
+                    style={{
+                      display: "grid",
+                      gap: 8,
+                      padding: "10px 4px",
+                      borderBottom: "1px solid rgba(255,255,255,0.06)",
+                    }}
+                  >
+                    <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10 }}>
+                      <div style={{ display: "flex", alignItems: "center", gap: 10, minWidth: 0 }}>
+                        <AvatarBadge name={r.fromName} pic={r.fromPic} size={44} />
+                        <div style={{ minWidth: 0 }}>
+                          <b style={{ fontSize: 14, color: "#f8fafc" }}>{r.fromName}</b>
+                          <div style={{ fontSize: 12.5, color: "#cbd5e1", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                            {r.intro || "Wants to message you"}
+                          </div>
+                        </div>
+                      </div>
+                      <span style={{ fontSize: 11.5, color: "#94a3b8", fontVariantNumeric: "tabular-nums", flexShrink: 0 }}>
+                        {fmtChatTime12h(r.at)}
+                      </span>
+                    </div>
+                    <div style={{ display: "flex", gap: 8, paddingLeft: 54 }}>
+                      <button
+                        type="button"
+                        onClick={() => decideMsgReq(r, "accepted")}
+                        style={{ flex: 1, padding: "7px 12px", borderRadius: 999, border: "none", background: "#0ea5e9", color: "#031116", fontWeight: 800, fontSize: 12, cursor: "pointer" }}
+                      >
+                        Accept & Chat
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => decideMsgReq(r, "declined")}
+                        style={{ padding: "7px 12px", borderRadius: 999, border: "1px solid rgba(248,113,113,0.4)", background: "transparent", color: "#fca5a5", fontWeight: 700, fontSize: 12, cursor: "pointer" }}
+                      >
                         Decline
                       </button>
                     </div>
@@ -1562,69 +2189,96 @@ export default function ChatsView({ user }: { user: UserAcc }) {
             </div>
           </div>
         )}
-
-        {/* GROUPS TAB */}
-        {tab === "groups" && (
-          <div style={{ display: "grid", gap: 8 }}>
-            <button
-              type="button"
-              className="button-submit"
-              onClick={() => {
-                setGrpName("");
-                setGrpPicked([]);
-                setGrpMembersCanAdd(true);
-                setGrpOpen(true);
-              }}
-            >
-              + Create New Group
-            </button>
-            {myGroups.length === 0 ? (
-              <div className="guide-card" style={{ textAlign: "center", color: "#94a3b8", fontSize: 12, padding: 24 }}>
-                আপনি এখনো কোনো গ্রুপে নেই। নতুন গ্রুপ তৈরি করুন!
-              </div>
-            ) : (
-              myGroups.map((g) => {
-                const isAdm = getGroupAdmins(g).includes(myKey);
-                return (
-                  <div key={g.id} className="guide-card" style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
-                    <div>
-                      <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-                        <b style={{ fontSize: 13.5, color: "#7dd3fc" }}>{g.name}</b>
-                        {isAdm && (
-                          <span style={{ fontSize: 9, fontWeight: 900, padding: "1px 6px", borderRadius: 999, background: "rgba(250,204,21,0.16)", border: "1px solid rgba(250,204,21,0.4)", color: "#fde047" }}>
-                            Group Admin
-                          </span>
-                        )}
-                      </div>
-                      <div style={{ fontSize: 10.5, color: "#94a3b8" }}>
-                        {g.members.length} members · By {g.createdByName} ·{" "}
-                        {g.membersCanAddFriends !== false ? "Members can add friends" : "Admin-only add"}
-                      </div>
-                    </div>
-                    <button
-                      type="button"
-                      className="button-submit"
-                      style={{ padding: "6px 12px", fontSize: 11 }}
-                      onClick={() =>
-                        setThread({
-                          kind: "group",
-                          groupId: g.id,
-                          title: g.name,
-                          memberCount: g.members.length,
-                          basePath: `groupChats/${g.id}`,
-                          callScope: `grp-${g.id}`,
-                        })
-                      }
-                    >
-                      Open
-                    </button>
-                  </div>
-                );
-              })
-            )}
-          </div>
-        )}
       </div>
+
+      {/* Share Note Modal */}
+      {noteModalOpen && (
+        <div
+          onClick={() => setNoteModalOpen(false)}
+          style={{
+            position: "fixed",
+            inset: 0,
+            zIndex: 1850,
+            background: "rgba(0,0,0,0.8)",
+            backdropFilter: "blur(5px)",
+            display: "grid",
+            placeItems: "center",
+            padding: 16,
+          }}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            style={{
+              width: "min(360px, 100%)",
+              padding: 16,
+              borderRadius: 20,
+              background: "#0d1210",
+              border: "1px solid rgba(255,255,255,0.12)",
+              display: "grid",
+              gap: 12,
+            }}
+          >
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+              <b style={{ fontSize: 15, color: "#f8fafc" }}>Your note</b>
+              <button
+                type="button"
+                aria-label="Close"
+                onClick={() => setNoteModalOpen(false)}
+                style={{ width: 32, height: 32, borderRadius: 999, border: "none", background: "rgba(255,255,255,0.08)", color: "#fff", cursor: "pointer" }}
+              >
+                <X size={15} />
+              </button>
+            </div>
+            <input
+              value={noteDraft}
+              onChange={(e) => setNoteDraft(e.target.value)}
+              maxLength={42}
+              placeholder="Share a quick thought (e.g. Ready for scrims!)"
+              style={{
+                width: "100%",
+                boxSizing: "border-box",
+                padding: "10px 13px",
+                borderRadius: 12,
+                border: "1px solid rgba(255,255,255,0.16)",
+                background: "#050806",
+                color: "#f8fafc",
+                fontSize: 13.5,
+              }}
+            />
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", fontSize: 11, color: "#94a3b8" }}>
+              <span>Visible to friends above your avatar</span>
+              <span style={{ fontVariantNumeric: "tabular-nums" }}>{noteDraft.length}/42</span>
+            </div>
+            <div style={{ display: "flex", gap: 8 }}>
+              <button
+                type="button"
+                disabled={noteSaving}
+                className="button-submit"
+                style={{ flex: 1 }}
+                onClick={saveMyNote}
+              >
+                {noteSaving ? "Saving..." : "Save note"}
+              </button>
+              {myNote && (
+                <button
+                  type="button"
+                  disabled={noteSaving}
+                  className="logout-btn"
+                  style={{ color: "#fca5a5", borderColor: "rgba(248,113,113,0.4)" }}
+                  onClick={() => {
+                    setNoteDraft("");
+                    deleteDoc(doc(db, "chatNotes", mySafeKey)).catch(() => {});
+                    setNoteModalOpen(false);
+                    setToast("Note মুছে ফেলা হয়েছে।");
+                  }}
+                >
+                  Clear
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Message Request Modal */}
       {msgReqTarget && (
