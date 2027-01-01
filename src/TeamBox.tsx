@@ -1,6 +1,6 @@
 import { useEffect, useState, type ChangeEvent } from "react";
 import { collection, deleteDoc, doc, onSnapshot, setDoc } from "firebase/firestore";
-import { MessageSquare, Phone, Shield, UserPlus, Video } from "lucide-react";
+import { MessageSquare, Phone, Settings, Shield, Trash2, UserPlus, Video, X } from "lucide-react";
 import { db } from "./firebase";
 import { compressLogo } from "./teamMedia";
 import { TeamRoster } from "./TeamRoster";
@@ -12,7 +12,7 @@ import RealtimeChatBox from "./RealtimeChatBox";
 import { SocialLogo, type AppName } from "./SocialLogo";
 import { canSeeModTab, resolveStaffRole, type StaffRole } from "./modService";
 import { sendUserNotification } from "./notificationService";
-import type { Member, Team } from "./teamTypes";
+import { type Member, type Team } from "./teamTypes";
 
 export type { Member };
 type Identity = Member & { uid?: string; email?: string; pic?: string };
@@ -28,7 +28,8 @@ const samePerson = (a: any, b: any) => {
 export function TeamBox({ me, onVisit }: { me: Identity; onVisit: (m: Member) => void }) {
   const [teams, setTeams] = useState<Team[]>([]);
   const [users, setUsers] = useState<any[]>([]);
-  const [edit, setEdit] = useState(false);
+  const [showSettings, setShowSettings] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState(false);
   const [eName, setEName] = useState("");
   const [eTag, setETag] = useState("");
   const [eBio, setEBio] = useState("");
@@ -252,23 +253,44 @@ export function TeamBox({ me, onVisit }: { me: Identity; onVisit: (m: Member) =>
               >
                 Team Status
               </button>
-              {isLeader && (
-                <button
-                  type="button"
-                  className="logout-btn"
-                  onClick={() => {
-                    if (!edit) {
-                      setEName(myTeam.name);
-                      setETag(myTeam.tag || "");
-                      setEBio(myTeam.bio || "");
-                      setELogo(myTeam.logo || "");
-                    }
-                    setEdit(!edit);
-                  }}
-                >
-                  {edit ? "Close" : "Edit"}
-                </button>
-              )}
+              <button
+                type="button"
+                className="logout-btn"
+                style={{
+                  borderColor: "rgba(56,189,248,0.48)",
+                  color: "#7dd3fc",
+                  fontWeight: 800,
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: 4,
+                }}
+                onClick={() => {
+                  setEName(myTeam.name);
+                  setETag(myTeam.tag || "");
+                  setEBio(myTeam.bio || "");
+                  setELogo(myTeam.logo || "");
+                  setConfirmDelete(false);
+                  setShowSettings(true);
+                }}
+              >
+                <Settings size={13} /> Settings
+                {isLeader && ((myTeam.reqs?.length || 0) + (myTeam.invites?.length || 0) > 0) && (
+                  <span
+                    style={{
+                      marginLeft: 2,
+                      padding: "0 5px",
+                      borderRadius: 999,
+                      background: "rgba(250,204,21,0.22)",
+                      color: "#fde047",
+                      fontSize: 9.5,
+                      fontWeight: 900,
+                      lineHeight: "15px",
+                    }}
+                  >
+                    {(myTeam.reqs?.length || 0) + (myTeam.invites?.length || 0)}
+                  </span>
+                )}
+              </button>
               <button type="button" className="logout-btn" onClick={leaveMyTeam}>
                 Leave
               </button>
@@ -557,63 +579,6 @@ export function TeamBox({ me, onVisit }: { me: Identity; onVisit: (m: Member) =>
               )}
             </div>
           )}
-
-          {isLeader && edit && (
-            <div style={{ display: "grid", gap: 6, marginTop: 4 }}>
-              <div style={{ display: "grid", gridTemplateColumns: "2fr 1fr", gap: 6 }}>
-                <input value={eName} onChange={(e) => setEName(e.target.value)} placeholder="Team Name" />
-                <input value={eTag} onChange={(e) => setETag(e.target.value)} placeholder="Tag" maxLength={6} />
-              </div>
-              <input value={eBio} onChange={(e) => setEBio(e.target.value)} placeholder="Bio" />
-              <label className="logout-btn" style={{ textAlign: "center", cursor: "pointer" }}>
-                Change Logo <input type="file" accept="image/*" onChange={pickEditLogo} hidden />
-              </label>
-              <button
-                type="button"
-                className="button-submit"
-                onClick={() => {
-                  if (!eName.trim()) return;
-                  saveTeam(
-                    {
-                      ...myTeam,
-                      name: eName.trim(),
-                      tag: eTag.trim().toUpperCase().slice(0, 6),
-                      bio: eBio.trim(),
-                      logo: eLogo,
-                    },
-                    "টিম তথ্য আপডেট হয়েছে"
-                  );
-                  setEdit(false);
-                }}
-              >
-                Save Changes
-              </button>
-            </div>
-          )}
-
-          <TeamRoster
-            team={myTeam}
-            me={me}
-            isLeader={isLeader}
-            maxCap={maxCap}
-            onVisit={onVisit}
-            onUpdate={(fn, note) => saveTeam(fn(myTeam), note)}
-          />
-
-          {isLeader && (
-            <button
-              type="button"
-              className="logout-btn"
-              style={{ color: "#f87171", marginTop: 4, width: "100%" }}
-              onClick={() => {
-                setTeams((prev) => prev.filter((t) => t.id !== myTeam.id));
-                setStatus("টিম ডিলিট করা হয়েছে");
-                deleteDoc(doc(db, "teams", String(myTeam.id))).catch(() => {});
-              }}
-            >
-              Delete Team
-            </button>
-          )}
         </div>
       )}
 
@@ -706,8 +671,219 @@ export function TeamBox({ me, onVisit }: { me: Identity; onVisit: (m: Member) =>
         </div>
       )}
 
+      {myTeam && showSettings && (
+        <div
+          onClick={() => setShowSettings(false)}
+          style={{
+            position: "fixed",
+            inset: 0,
+            zIndex: 1400,
+            background: "rgba(0,0,0,0.8)",
+            backdropFilter: "blur(6px)",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            padding: 12,
+          }}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            style={{
+              width: "100%",
+              maxWidth: 440,
+              maxHeight: "86vh",
+              overflowY: "auto",
+              padding: 14,
+              borderRadius: 18,
+              background: "linear-gradient(160deg, #0b1812 0%, #050a08 100%)",
+              border: "1px solid rgba(56,189,248,0.42)",
+              boxShadow: "0 20px 52px rgba(0,0,0,0.7)",
+              display: "grid",
+              gap: 12,
+            }}
+          >
+            {/* Header */}
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+              <div>
+                <div style={{ fontSize: 15, fontWeight: 900, color: "#f8fafc", display: "flex", alignItems: "center", gap: 6 }}>
+                  <Settings size={16} color="#7dd3fc" /> Team Settings
+                </div>
+                <div style={{ fontSize: 10.5, color: "#94a3b8" }}>
+                  {myTeam.name} {myTeam.tag ? `[${myTeam.tag}]` : ""} · {isLeader ? "Leader Controls" : "Member View"}
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowSettings(false)}
+                style={{
+                  width: 30,
+                  height: 30,
+                  borderRadius: 999,
+                  border: "1px solid rgba(255,255,255,0.18)",
+                  background: "rgba(255,255,255,0.06)",
+                  color: "#fff",
+                  display: "grid",
+                  placeItems: "center",
+                  cursor: "pointer",
+                }}
+              >
+                <X size={15} />
+              </button>
+            </div>
+
+            {/* 1. Team Name / Tag / Bio / Logo (Leader Only) */}
+            {isLeader && (
+              <div
+                style={{
+                  display: "grid",
+                  gap: 8,
+                  padding: 11,
+                  borderRadius: 13,
+                  background: "rgba(255,255,255,0.03)",
+                  border: "1px solid rgba(255,255,255,0.1)",
+                }}
+              >
+                <b style={{ fontSize: 11.5, color: "#39ff14" }}>Team Info (Name, Tag & Logo)</b>
+                <div style={{ display: "grid", gridTemplateColumns: "2fr 1fr", gap: 6 }}>
+                  <input value={eName} onChange={(e) => setEName(e.target.value)} placeholder="Team Name" />
+                  <input value={eTag} onChange={(e) => setETag(e.target.value)} placeholder="Tag (max 6)" maxLength={6} />
+                </div>
+                <input value={eBio} onChange={(e) => setEBio(e.target.value)} placeholder="Team Bio" />
+                <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                  {eLogo ? (
+                    <img
+                      src={eLogo}
+                      alt=""
+                      style={{ width: 34, height: 34, borderRadius: "50%", objectFit: "cover", border: "1.5px solid #39ff14" }}
+                    />
+                  ) : null}
+                  <label className="logout-btn" style={{ flex: 1, textAlign: "center", cursor: "pointer", fontSize: 11 }}>
+                    Change Logo <input type="file" accept="image/*" onChange={pickEditLogo} hidden />
+                  </label>
+                </div>
+                <button
+                  type="button"
+                  className="button-submit"
+                  style={{ padding: "8px 12px", fontSize: 12 }}
+                  onClick={() => {
+                    if (!eName.trim()) return setStatus("টিমের নাম ফাঁকা রাখা যাবে না");
+                    saveTeam(
+                      {
+                        ...myTeam,
+                        name: eName.trim(),
+                        tag: eTag.trim().toUpperCase().slice(0, 6),
+                        bio: eBio.trim(),
+                        logo: eLogo,
+                      },
+                      "টিমের নাম, ট্যাগ ও তথ্য আপডেট হয়েছে ✅"
+                    );
+                    setShowSettings(false);
+                  }}
+                >
+                  Save Changes
+                </button>
+              </div>
+            )}
+
+            {/* 2. Pending Invites, Join Requests & Roster (Role, Leadership Transfer, Kick) */}
+            <TeamRoster
+              team={myTeam}
+              me={me}
+              isLeader={isLeader}
+              maxCap={maxCap}
+              onVisit={(m) => {
+                setShowSettings(false);
+                onVisit(m);
+              }}
+              onUpdate={(fn, note) => saveTeam(fn(myTeam), note)}
+            />
+
+            {/* 3. Danger Zone: Delete Team (Leader Only) */}
+            {isLeader && (
+              <div
+                style={{
+                  display: "grid",
+                  gap: 7,
+                  padding: 11,
+                  borderRadius: 13,
+                  background: "rgba(244,63,94,0.08)",
+                  border: "1px solid rgba(244,63,94,0.34)",
+                }}
+              >
+                <b style={{ fontSize: 11.5, color: "#fda4af" }}>Danger Zone</b>
+                {!confirmDelete ? (
+                  <button
+                    type="button"
+                    onClick={() => setConfirmDelete(true)}
+                    style={{
+                      width: "100%",
+                      padding: "8px 12px",
+                      borderRadius: 10,
+                      border: "1px solid rgba(248,113,113,0.5)",
+                      background: "rgba(239,68,68,0.16)",
+                      color: "#fecaca",
+                      fontSize: 12,
+                      fontWeight: 800,
+                      display: "inline-flex",
+                      alignItems: "center",
+                      justifyContent: "center",
+                      gap: 6,
+                      cursor: "pointer",
+                    }}
+                  >
+                    <Trash2 size={13} /> Delete Team
+                  </button>
+                ) : (
+                  <div style={{ display: "grid", gap: 6 }}>
+                    <div style={{ fontSize: 11, color: "#fecaca" }}>
+                      নিশ্চিত তো? "{myTeam.name}" টিমটি স্থায়ীভাবে ডিলিট হবে (তবে লাইফটাইম টুর্নামেন্ট স্ট্যাটস সেভড থাকবে)।
+                    </div>
+                    <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 6 }}>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setTeams((prev) => prev.filter((t) => t.id !== myTeam.id));
+                          setStatus("টিম ডিলিট করা হয়েছে");
+                          setShowSettings(false);
+                          deleteDoc(doc(db, "teams", String(myTeam.id))).catch(() => {});
+                        }}
+                        style={{
+                          padding: "8px 10px",
+                          borderRadius: 9,
+                          border: "none",
+                          background: "#dc2626",
+                          color: "#fff",
+                          fontSize: 11.5,
+                          fontWeight: 900,
+                          cursor: "pointer",
+                        }}
+                      >
+                        Yes, Delete
+                      </button>
+                      <button
+                        type="button"
+                        className="logout-btn"
+                        onClick={() => setConfirmDelete(false)}
+                        style={{ fontSize: 11.5 }}
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
       {myTeam && showStatus && (
-        <TeamStatusModal team={myTeam} me={me} onClose={() => setShowStatus(false)} />
+        <TeamStatusModal
+          team={myTeam}
+          me={{ ...me, role: staffRole }}
+          isOwnerViewer={staffRole === "owner"}
+          onClose={() => setShowStatus(false)}
+        />
       )}
 
       <TeamFinding

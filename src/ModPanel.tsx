@@ -38,6 +38,8 @@ import { fmtAuditDT, getCategoryStyle, humanizeAction } from "./historyPdf";
 import { approveTournament, getPrizeSplitsEntries, rejectTournament, type Tourney } from "./TourneyOps";
 import CallBar from "./CallBar";
 import RealtimeChatBox, { type MentionEntry } from "./RealtimeChatBox";
+import { TeamStatusModal } from "./TeamStatusModal";
+import type { Team } from "./teamTypes";
 
 type Tab = "support" | "room" | "matches" | "teams" | "history" | "monitor" | "admin";
 type RoomOverlay = {
@@ -108,6 +110,7 @@ export default function ModPanel({
   const [tgEditId, setTgEditId] = useState<string | null>(null);
 
   const [roomOverlay, setRoomOverlay] = useState<RoomOverlay | null>(null);
+  const [statusTeam, setStatusTeam] = useState<Team | null>(null);
 
   const isOwner = role === "owner" || norm(user.email) === norm(OWNER_EMAIL);
   const effRole: StaffRole = isOwner ? "owner" : role;
@@ -625,23 +628,55 @@ export default function ModPanel({
                         {Array.isArray(t.members) ? t.members.length : 0} members
                       </div>
                     </div>
-                    <button
-                      type="button"
-                      className="button-submit"
-                      style={{ padding: "6px 11px", fontSize: 10.5 }}
-                      onClick={() =>
-                        setRoomOverlay({
-                          kind: "team",
-                          id: tid,
-                          title: `${t.name || "Team"} LOUNGE`,
-                          sub: `Leader: ${t.leader || "—"} · Staff View`,
-                          basePath: `teams/${tid}`,
-                          callScope: `team-${tid}`,
-                        })
-                      }
-                    >
-                      Open Chat
-                    </button>
+                    <div style={{ display: "flex", gap: 6, flexShrink: 0 }}>
+                      {isOwner && (
+                        <button
+                          type="button"
+                          className="logout-btn"
+                          style={{
+                            padding: "6px 10px",
+                            fontSize: 10.5,
+                            borderColor: "rgba(57,255,20,0.45)",
+                            color: "#39ff14",
+                            fontWeight: 800,
+                          }}
+                          onClick={() =>
+                            setStatusTeam({
+                              id: Number(t.id ?? t.docId) || 0,
+                              name: String(t.name || `Team #${tid}`),
+                              tag: t.tag || "",
+                              logo: t.logo || "",
+                              type: t.type === "Roster" ? "Roster" : "Squad",
+                              maxMembers: t.maxMembers,
+                              bio: t.bio || "",
+                              leader: t.leader || "",
+                              members: Array.isArray(t.members) ? t.members : [],
+                              reqs: Array.isArray(t.reqs) ? t.reqs : [],
+                              invites: Array.isArray(t.invites) ? t.invites : [],
+                            })
+                          }
+                        >
+                          Status
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        className="button-submit"
+                        style={{ padding: "6px 11px", fontSize: 10.5 }}
+                        onClick={() =>
+                          setRoomOverlay({
+                            kind: "team",
+                            id: tid,
+                            title: `${t.name || "Team"} LOUNGE`,
+                            sub: `Leader: ${t.leader || "—"} · Staff View`,
+                            basePath: `teams/${tid}`,
+                            callScope: `team-${tid}`,
+                          })
+                        }
+                      >
+                        Open Chat
+                      </button>
+                    </div>
                   </div>
                 );
               })
@@ -1089,6 +1124,14 @@ export default function ModPanel({
             />
           </div>
         </div>
+      )}
+      {isOwner && statusTeam && (
+        <TeamStatusModal
+          team={statusTeam}
+          me={{ email: user.email, name: user.name, role: "owner" }}
+          isOwnerViewer
+          onClose={() => setStatusTeam(null)}
+        />
       )}
     </div>
   );

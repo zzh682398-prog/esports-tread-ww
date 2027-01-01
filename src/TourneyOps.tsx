@@ -3,6 +3,7 @@ import { grantMatchCoins, HISTORY_TTL_MS, recordAdminHistory, type ActorInfo } f
 import { db } from "./firebase";
 import { OWNER_EMAIL, writeActivityHistory, type StaffRole } from "./modService";
 import { sendUserNotification } from "./notificationService";
+import { syncTeamTourneySnapshot } from "./teamTourneyHistory";
 
 export type PointConfig = {
   bannerTitle?: string;
@@ -13,12 +14,23 @@ export type PointConfig = {
   colPos?: string;
   colKill?: string;
   colTotal?: string;
+  theme?: "classic" | "emerald_gold" | "royal_violet" | "cyber_lime";
+  topCount?: 12 | 18;
+  colFooter?: string;
+  scoringPreset?: "ffws" | "ffws_18" | "custom";
+  killMultiplier?: number;
+  showMatches?: boolean;
+  qualifyTop?: 0 | 3 | 6 | 12;
+  showMvpStrip?: boolean;
+  mvpText?: string;
+  stageBadge?: string;
 };
 
 export type PointRow = {
   slotNo: number;
   teamName: string;
   teamLogo?: string;
+  matches?: number;
   booyahs?: number;
   posPts: number;
   kills: number;
@@ -100,7 +112,14 @@ export function rankPointRows(t: Tourney): (PointRow & { total: number; rank: nu
 
   return [...rows]
     .map((r) => ({ ...r, booyahs: Number(r.booyahs) || 0, total: calcTotal(r) }))
-    .sort((a, b) => b.total - a.total || (b.booyahs || 0) - (a.booyahs || 0) || (b.kills || 0) - (a.kills || 0) || a.slotNo - b.slotNo)
+    .sort(
+      (a, b) =>
+        b.total - a.total ||
+        (b.booyahs || 0) - (a.booyahs || 0) ||
+        (Number(b.posPts) || 0) - (Number(a.posPts) || 0) ||
+        (b.kills || 0) - (a.kills || 0) ||
+        a.slotNo - b.slotNo
+    )
     .map((r, i) => ({ ...r, rank: i + 1 }));
 }
 
@@ -244,12 +263,13 @@ export const purgeExpiredCompletedTourneys = async (items: Tourney[]) => {
     if (t.status !== "Completed") continue;
     const exp = Number(t.expiresAt || (t.completedAt ? t.completedAt + HISTORY_TTL_MS : 0));
     if (exp > 0 && now >= exp) {
+      await syncTeamTourneySnapshot(t, { deletedFromTourney: true }).catch(() => {});
       await deleteDoc(doc(db, "tournaments", String(t.id))).catch(() => {});
       await recordAdminHistory(
         { name: "AutoCleaner", role: "system" },
         "AUTO_PURGE_7D",
         t.title,
-        "Removed 7 days after completion (coins kept)"
+        "Removed 7 days after completion (coins & team lifetime stats kept)"
       );
     }
   }
@@ -270,6 +290,10 @@ export const refundOneSlot = async (
   const s = (t.slots || []).find((x) => x.slotNo === slotNo);
   if (!s) return;
   if (s.paidFee > 0) await addBal(s.walletKey, s.paidFee, `Refund: ${t.title}`);
+  await syncTeamTourneySnapshot(
+    { ...t, slots: [s] },
+    { statusOverride: "Cancelled", refunded: true, deletedFromTourney: true }
+  ).catch(() => {});
   const slots = (t.slots || [])
     .filter((x) => x.slotNo !== slotNo)
     .map((x, i) => ({ ...x, slotNo: i + 1 }));
@@ -303,7 +327,6 @@ export const cancelWholeMatch = async (
   for (const s of t.slots || []) {
     if (s.paidFee > 0) await addBal(s.walletKey, s.paidFee, `Match cancelled: ${t.title}`);
     const text = `"${t.title}" match cancelled. আপনার payment (৳${s.paidFee}) refund করা হয়েছে।`;
-    await setDoc(doc(db, "notifications", `${t.id}_${s.slotNo}`), { to: s.walletKey, text });
     await sendUserNotification({
       toKey: s.walletKey,
       toName: s.leader,
@@ -315,6 +338,12 @@ export const cancelWholeMatch = async (
       meta: { tourneyId: t.id, refund: s.paidFee },
     });
   }
+  await syncTeamTourneySnapshot(t, {
+    statusOverride: "Cancelled",
+    refunded: true,
+    deletedFromTourney: true,
+    completedAt: Date.now(),
+  }).catch(() => {});
   await deleteDoc(doc(db, "tournaments", String(t.id)));
   if (actor) {
     await recordAdminHistory(actor, "MATCH_CANCELLED", t.title, "Cancelled & refunded; 0 coins awarded");
@@ -333,11 +362,6 @@ export const givePrizeToSlot = async (
   if (!s || amt <= 0) return done("সঠিক স্লট ও প্রাইজ অ্যামাউন্ট দিন।");
   const now = Date.now();
   await addBal(s.walletKey, amt, `Prize won: ${t.title}`);
-  const text = `অভিনন্দন! "${t.title}" টুর্নামেন্টে Slot #${s.slotNo} (${s.teamName}) এর জন্য ৳${amt} prize আপনার ওয়ালেটে যুক্ত হয়েছে।`;
-  await setDoc(doc(db, "notifications", `prize_${t.id}_${s.slotNo}_${now}`), {
-    to: s.walletKey,
-    text,
-  });
   await sendUserNotification({
     toKey: s.walletKey,
     toName: s.leader,
@@ -363,6 +387,7 @@ export const givePrizeToSlot = async (
     { slots, status: "Completed", completedAt: now, expiresAt: now + HISTORY_TTL_MS },
     { merge: true }
   );
+  await syncTeamTourneySnapshot(updated, { completedAt: now }).catch(() => {});
   const g = await grantMatchCoins(updated, actor);
   if (actor) {
     await recordAdminHistory(
@@ -428,9 +453,18 @@ export const markMatchCompleted = async (
 
   for (const s of updatedSlots) {
     const won = Number(s.prizeWon) || 0;
-    if (!won) {
+    if (!won && s.walletKey) {
       const text = `"${fresh.title}" ম্যাচটি Completed হয়েছে। Entry fee (৳${s.paidFee}) match settlement অনুযায়ী রাখা হয়েছে।`;
-      await setDoc(doc(db, "notifications", `end_${fresh.id}_${s.slotNo}`), { to: s.walletKey, text });
+      await sendUserNotification({
+        toKey: s.walletKey,
+        toName: s.leader,
+        type: "tourney_loss",
+        title: `🎮 Match Completed: ${fresh.title}`,
+        body: text,
+        fromName: actor?.name || fresh.host,
+        fromRole: actor?.role || "mod",
+        meta: { tourneyId: fresh.id, slotNo: s.slotNo },
+      });
     }
   }
 
@@ -455,6 +489,7 @@ export const markMatchCompleted = async (
     },
     { merge: true }
   );
+  await syncTeamTourneySnapshot(updated, { completedAt: now }).catch(() => {});
   const g = await grantMatchCoins(updated, actor);
   if (actor) {
     const summary =
@@ -478,16 +513,17 @@ export const deleteCompletedMatch = async (
   done: (m: string) => void,
   actor?: ActorInfo
 ) => {
+  await syncTeamTourneySnapshot(t, { deletedFromTourney: true }).catch(() => {});
   await deleteDoc(doc(db, "tournaments", String(t.id)));
   if (actor) {
     await recordAdminHistory(
       actor,
       "HISTORY_DELETE",
       t.title,
-      "Manually deleted from history (coins untouched)"
+      "Manually deleted from history (coins & team lifetime stats untouched)"
     );
   }
-  done(`"${t.title}" হিস্ট্রি থেকে ডিলিট করা হয়েছে (কয়েন অপরিবর্তিত আছে)।`);
+  done(`"${t.title}" হিস্ট্রি থেকে ডিলিট করা হয়েছে (টিমের লাইফটাইম স্ট্যাটস সুরক্ষিত আছে)।`);
 };
 
 export const savePointTable = async (
@@ -496,40 +532,20 @@ export const savePointTable = async (
   cfgOrDone: PointConfig | ((m: string) => void),
   maybeDone?: (m: string) => void
 ) => {
+  const tRef = doc(db, "tournaments", String(tId));
   if (typeof cfgOrDone === "function") {
-    await setDoc(doc(db, "tournaments", String(tId)), { pointRows: rows }, { merge: true });
+    await setDoc(tRef, { pointRows: rows }, { merge: true });
+    const snap = await getDoc(tRef).catch(() => null);
+    if (snap && snap.exists()) {
+      await syncTeamTourneySnapshot({ id: tId, ...(snap.data() as Partial<Tourney>), pointRows: rows }).catch(() => {});
+    }
     cfgOrDone("Point table আপডেট হয়েছে!");
   } else {
-    await setDoc(doc(db, "tournaments", String(tId)), { pointRows: rows, pointConfig: cfgOrDone }, { merge: true });
+    await setDoc(tRef, { pointRows: rows, pointConfig: cfgOrDone }, { merge: true });
+    const snap = await getDoc(tRef).catch(() => null);
+    if (snap && snap.exists()) {
+      await syncTeamTourneySnapshot({ id: tId, ...(snap.data() as Partial<Tourney>), pointRows: rows, pointConfig: cfgOrDone }).catch(() => {});
+    }
     maybeDone?.("Point table confirm & save হয়েছে!");
   }
 };
-
-export function NotifList({ items }: { items: { id: string; text: string }[] }) {
-  return (
-    <>
-      {items.map((n) => (
-        <div
-          key={n.id}
-          className="guide-card"
-          style={{
-            display: "flex",
-            justifyContent: "space-between",
-            alignItems: "center",
-            gap: 6,
-            fontSize: 12,
-          }}
-        >
-          <span style={{ color: "#facc15" }}>{n.text}</span>
-          <button
-            type="button"
-            className="logout-btn"
-            onClick={() => deleteDoc(doc(db, "notifications", n.id))}
-          >
-            OK
-          </button>
-        </div>
-      ))}
-    </>
-  );
-}

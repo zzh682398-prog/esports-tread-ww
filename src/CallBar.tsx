@@ -163,12 +163,16 @@ export default function CallBar({
   const [speakingMap, setSpeakingMap] = useState<Record<string, boolean>>({});
   const [peerVolumes, setPeerVolumes] = useState<Record<string, number>>({});
   const [selectedPeerId, setSelectedPeerId] = useState<string | null>(null);
+  const [fullScreenKey, setFullScreenKey] = useState<string | null>(null);
+  const [fitContain, setFitContain] = useState<boolean>(true);
+  const [isNativeFs, setIsNativeFs] = useState<boolean>(false);
   const [avatarDir, setAvatarDir] = useState<Record<string, string>>({});
   const [elapsed, setElapsed] = useState(0);
   const [callErr, setCallErr] = useState("");
   const [joining, setJoining] = useState(false);
 
   const sessionRef = useRef<CallSession | null>(null);
+  const stageRef = useRef<HTMLDivElement | null>(null);
   const audioStreamRef = useRef<MediaStream | null>(null);
   const camStreamRef = useRef<MediaStream | null>(null);
   const screenStreamRef = useRef<MediaStream | null>(null);
@@ -316,33 +320,97 @@ export default function CallBar({
     }
   };
 
+  const toggleNativeFullscreen = async (el?: HTMLElement | null) => {
+    const target = el || stageRef.current;
+    try {
+      if (document.fullscreenElement) {
+        await document.exitFullscreen?.();
+        setIsNativeFs(false);
+      } else if (target && target.requestFullscreen) {
+        await target.requestFullscreen();
+        setIsNativeFs(true);
+      } else {
+        setIsNativeFs((prev) => !prev);
+      }
+    } catch {
+      setIsNativeFs((prev) => !prev);
+    }
+  };
+
+  useEffect(() => {
+    const onFs = () => setIsNativeFs(Boolean(document.fullscreenElement));
+    document.addEventListener("fullscreenchange", onFs);
+    return () => document.removeEventListener("fullscreenchange", onFs);
+  }, []);
+
   const startCall = async (mode: CallMode, shareImmediately = false) => {
     if (joining || inCall) return;
     setJoining(true);
     setCallErr("");
+    let preScreen: MediaStream | null = null;
     try {
+      // Capture screen share IMMEDIATELY inside user gesture before any Firestore/audio awaits
+      if (shareImmediately) {
+        if (!navigator.mediaDevices?.getDisplayMedia) {
+          setCallErr("Screen sharing is not supported on this browser/device.");
+          return;
+        }
+        try {
+          preScreen = await navigator.mediaDevices.getDisplayMedia({
+            video: { frameRate: { ideal: 24, max: 30 } },
+            audio: false,
+          });
+        } catch {
+          setCallErr("Screen share was cancelled or denied.");
+          return;
+        }
+      }
+
       sessionRef.current?.stop();
       const myPic = avatar || avatarDir[peerId.toLowerCase()] || avatarDir[(name || "").toLowerCase()] || "";
-      const joined = await joinCallRoom(peerId, name, role, callDoc, scope, mode, setRemotePeers, myPic);
+      const joined = await joinCallRoom(
+        peerId,
+        name,
+        role,
+        callDoc,
+        scope,
+        mode,
+        setRemotePeers,
+        myPic,
+        preScreen
+      );
       if (!joined) {
+        preScreen?.getTracks().forEach((t) => t.stop());
         setCallErr("Microphone permission required to start call.");
         return;
       }
       sessionRef.current = joined.session;
       audioStreamRef.current = joined.stream;
-      camStreamRef.current = joined.videoStream;
-      const hasCam = Boolean(joined.videoStream?.getVideoTracks().length);
-      setCameraOn(hasCam);
-      setLocalVideoStream(hasCam ? joined.videoStream : null);
+      if (preScreen) {
+        const sTrack = preScreen.getVideoTracks()[0];
+        screenStreamRef.current = preScreen;
+        camStreamRef.current = null;
+        if (sTrack) {
+          sTrack.onended = () => {
+            void stopScreenTracks(true);
+          };
+        }
+        setScreenSharing(Boolean(sTrack));
+        setCameraOn(false);
+        setLocalVideoStream(sTrack ? preScreen : null);
+      } else {
+        camStreamRef.current = joined.videoStream;
+        const hasCam = Boolean(joined.videoStream?.getVideoTracks().length);
+        setCameraOn(hasCam);
+        setScreenSharing(false);
+        setLocalVideoStream(hasCam ? joined.videoStream : null);
+      }
       setMuted(false);
       setNoiseCancel(true);
       setInCall(true);
       setMinimized(false);
-
-      if (shareImmediately) {
-        await toggleScreenShareInternal(true);
-      }
     } catch {
+      preScreen?.getTracks().forEach((t) => t.stop());
       setCallErr("Could not connect call. Please try again.");
     } finally {
       setJoining(false);
@@ -446,19 +514,27 @@ export default function CallBar({
     setRemotePeers([]);
     setSpeakingMap({});
     setSelectedPeerId(null);
+    setFullScreenKey(null);
     setInCall(false);
     setMinimized(false);
     setMuted(false);
     setCameraOn(false);
     setScreenSharing(false);
+    if (document.fullscreenElement) {
+      document.exitFullscreen?.().catch(() => {});
+    }
     await leaveCallDoc(peerId, docRef.current, scope);
   };
 
-  const activeRemoteVideos = remotePeers.filter((p) => p.hasVideo);
+  const activeRemoteVideos = remotePeers.filter((p) => p.hasVideo && p.videoStream);
   const hasAnyVideo = Boolean(localVideoStream) || activeRemoteVideos.length > 0;
   const anyScreen = screenSharing || participants.some((p) => p.screenSharing);
   const selectedPeer = selectedPeerId ? participants.find((p) => p.id === selectedPeerId) : null;
   const selectedVol = selectedPeerId ? (peerVolumes[selectedPeerId] ?? 100) : 100;
+  const fsRemote = fullScreenKey && fullScreenKey !== "__local__"
+    ? activeRemoteVideos.find((p) => p.id === fullScreenKey) || null
+    : null;
+  const fsLocal = fullScreenKey === "__local__" && localVideoStream ? localVideoStream : null;
 
   const iconBtn = (bg: string, border: string, color: string, size = 36) => ({
     width: size,
@@ -644,6 +720,7 @@ export default function CallBar({
       {/* Full-Screen Messenger-Grade Active Call Stage */}
       {inCall && !minimized && (
         <div
+          ref={stageRef}
           style={{
             position: "fixed",
             inset: 0,
@@ -671,25 +748,48 @@ export default function CallBar({
                 {screenSharing && <span style={{ color: "#fde047" }}>· Sharing screen</span>}
               </div>
             </div>
-            <button
-              type="button"
-              onClick={() => setMinimized(true)}
-              style={{
-                padding: "7px 12px",
-                borderRadius: 999,
-                border: "1px solid rgba(255,255,255,0.2)",
-                background: "rgba(255,255,255,0.08)",
-                color: "#f8fafc",
-                fontSize: 11,
-                fontWeight: 800,
-                display: "inline-flex",
-                alignItems: "center",
-                gap: 6,
-                cursor: "pointer",
-              }}
-            >
-              <Minimize2 size={14} /> Chat
-            </button>
+            <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+              <button
+                type="button"
+                onClick={() => toggleNativeFullscreen()}
+                title={isNativeFs ? "Exit Fullscreen" : "Fullscreen"}
+                style={{
+                  padding: "7px 10px",
+                  borderRadius: 999,
+                  border: "1px solid rgba(56,189,248,0.45)",
+                  background: "rgba(14,165,233,0.14)",
+                  color: "#7dd3fc",
+                  fontSize: 11,
+                  fontWeight: 800,
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: 5,
+                  cursor: "pointer",
+                }}
+              >
+                {isNativeFs ? <Minimize2 size={13} /> : <Maximize2 size={13} />}
+                <span>{isNativeFs ? "Exit" : "Full"}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setMinimized(true)}
+                style={{
+                  padding: "7px 12px",
+                  borderRadius: 999,
+                  border: "1px solid rgba(255,255,255,0.2)",
+                  background: "rgba(255,255,255,0.08)",
+                  color: "#f8fafc",
+                  fontSize: 11,
+                  fontWeight: 800,
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: 6,
+                  cursor: "pointer",
+                }}
+              >
+                <Minimize2 size={14} /> Chat
+              </button>
+            </div>
           </div>
 
           {/* Center Video / Audio Grid */}
@@ -734,7 +834,32 @@ export default function CallBar({
                         background: "#040806",
                       }}
                     >
-                      <StreamVideo stream={peer.stream} contain={Boolean(info?.screenSharing)} />
+                      <StreamVideo stream={peer.videoStream} muted contain={Boolean(info?.screenSharing)} />
+                      <button
+                        type="button"
+                        title="Full Screen Video"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setFitContain(Boolean(info?.screenSharing));
+                          setFullScreenKey(peer.id);
+                        }}
+                        style={{
+                          position: "absolute",
+                          top: 8,
+                          right: 8,
+                          width: 32,
+                          height: 32,
+                          borderRadius: 999,
+                          border: "1px solid rgba(255,255,255,0.32)",
+                          background: "rgba(0,0,0,0.62)",
+                          color: "#fff",
+                          display: "grid",
+                          placeItems: "center",
+                          cursor: "pointer",
+                        }}
+                      >
+                        <Maximize2 size={14} />
+                      </button>
                       <div
                         style={{
                           position: "absolute",
@@ -771,6 +896,30 @@ export default function CallBar({
                     }}
                   >
                     <StreamVideo stream={localVideoStream} muted mirror={!screenSharing} contain={screenSharing} />
+                    <button
+                      type="button"
+                      title="Full Screen Video"
+                      onClick={() => {
+                        setFitContain(screenSharing);
+                        setFullScreenKey("__local__");
+                      }}
+                      style={{
+                        position: "absolute",
+                        top: 8,
+                        right: 8,
+                        width: 32,
+                        height: 32,
+                        borderRadius: 999,
+                        border: "1px solid rgba(255,255,255,0.32)",
+                        background: "rgba(0,0,0,0.62)",
+                        color: "#fff",
+                        display: "grid",
+                        placeItems: "center",
+                        cursor: "pointer",
+                      }}
+                    >
+                      <Maximize2 size={14} />
+                    </button>
                     <div
                       style={{
                         position: "absolute",
@@ -1014,6 +1163,152 @@ export default function CallBar({
               style={iconBtn("#dc2626", "rgba(248,113,113,0.8)", "#fff", 52)}
             >
               <PhoneOff size={22} />
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Dedicated Edge-to-Edge Full-Screen Video / Screen Share Viewer */}
+      {inCall && (fsRemote?.videoStream || fsLocal) && (
+        <div
+          style={{
+            position: "fixed",
+            inset: 0,
+            zIndex: 2150,
+            background: "#000",
+            display: "grid",
+            gridTemplateRows: "1fr auto",
+          }}
+        >
+          <div style={{ position: "relative", width: "100%", height: "100%", minHeight: 0 }}>
+            <StreamVideo
+              stream={fsLocal || fsRemote?.videoStream || null}
+              muted
+              mirror={Boolean(fsLocal && !screenSharing)}
+              contain={fitContain}
+            />
+            <div
+              style={{
+                position: "absolute",
+                top: 14,
+                left: 14,
+                right: 14,
+                display: "flex",
+                justifyContent: "space-between",
+                alignItems: "center",
+                gap: 8,
+              }}
+            >
+              <div
+                style={{
+                  padding: "6px 12px",
+                  borderRadius: 999,
+                  background: "rgba(0,0,0,0.68)",
+                  border: "1px solid rgba(255,255,255,0.2)",
+                  color: "#f8fafc",
+                  fontSize: 12,
+                  fontWeight: 800,
+                }}
+              >
+                {fsLocal
+                  ? `You ${screenSharing ? "· Screen Share" : "· Camera"}`
+                  : `${participants.find((p) => p.id === fsRemote?.id)?.name || "Member"} ${
+                      participants.find((p) => p.id === fsRemote?.id)?.screenSharing ? "· Screen Share" : "· Camera"
+                    }`}
+              </div>
+              <div style={{ display: "flex", gap: 6 }}>
+                <button
+                  type="button"
+                  onClick={() => setFitContain((v) => !v)}
+                  style={{
+                    padding: "6px 11px",
+                    borderRadius: 999,
+                    border: "1px solid rgba(56,189,248,0.5)",
+                    background: "rgba(0,0,0,0.7)",
+                    color: "#7dd3fc",
+                    fontSize: 11,
+                    fontWeight: 800,
+                    cursor: "pointer",
+                  }}
+                >
+                  {fitContain ? "Zoom" : "Fit"}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setFullScreenKey(null)}
+                  style={{
+                    padding: "6px 12px",
+                    borderRadius: 999,
+                    border: "1px solid rgba(255,255,255,0.3)",
+                    background: "rgba(0,0,0,0.75)",
+                    color: "#fff",
+                    fontSize: 11,
+                    fontWeight: 800,
+                    display: "inline-flex",
+                    alignItems: "center",
+                    gap: 4,
+                    cursor: "pointer",
+                  }}
+                >
+                  <Minimize2 size={13} /> Exit Full
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <div
+            style={{
+              display: "flex",
+              justifyContent: "center",
+              alignItems: "center",
+              gap: 12,
+              padding: "12px 16px 20px",
+              background: "rgba(5,10,8,0.92)",
+              borderTop: "1px solid rgba(255,255,255,0.12)",
+            }}
+          >
+            <button
+              type="button"
+              onClick={toggleMute}
+              style={iconBtn(
+                muted ? "rgba(239,68,68,0.3)" : "rgba(255,255,255,0.12)",
+                muted ? "rgba(248,113,113,0.6)" : "rgba(255,255,255,0.22)",
+                muted ? "#fecaca" : "#fff",
+                44
+              )}
+            >
+              {muted ? <MicOff size={18} /> : <Mic size={18} />}
+            </button>
+            <button
+              type="button"
+              onClick={toggleCamera}
+              style={iconBtn(
+                cameraOn ? "rgba(14,165,233,0.34)" : "rgba(255,255,255,0.12)",
+                cameraOn ? "rgba(56,189,248,0.68)" : "rgba(255,255,255,0.22)",
+                cameraOn ? "#e0f2fe" : "#fff",
+                44
+              )}
+            >
+              {cameraOn ? <Video size={18} /> : <VideoOff size={18} />}
+            </button>
+            <button
+              type="button"
+              onClick={() => toggleScreenShareInternal()}
+              style={iconBtn(
+                screenSharing ? "rgba(245,158,11,0.34)" : "rgba(255,255,255,0.12)",
+                screenSharing ? "rgba(251,191,36,0.72)" : "rgba(255,255,255,0.22)",
+                screenSharing ? "#fef08a" : "#fff",
+                44
+              )}
+            >
+              {screenSharing ? <MonitorOff size={18} /> : <MonitorUp size={18} />}
+            </button>
+            <button
+              type="button"
+              onClick={leaveCall}
+              style={iconBtn("#dc2626", "rgba(248,113,113,0.8)", "#fff", 46)}
+            >
+              <PhoneOff size={19} />
             </button>
           </div>
         </div>

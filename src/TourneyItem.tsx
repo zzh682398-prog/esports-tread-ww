@@ -17,6 +17,7 @@ import {
   reqCancelSlot,
   type Tourney,
 } from "./TourneyOps";
+import { syncTeamTourneySnapshot } from "./teamTourneyHistory";
 
 import { TIERS, TIER_THEME, type Tier } from "./tierTheme";
 
@@ -120,6 +121,7 @@ export default function TourneyItem({
   const save = async (kind: "room" | "match" | "tg", clearTg = false) => {
     if (kind === "room") {
       await setDoc(doc(db, "tournaments", String(t.id)), rDraft, { merge: true });
+      await syncTeamTourneySnapshot({ ...t, ...rDraft }).catch(() => {});
       await writeActivityHistory(actor, "TOURNEY", "ROOM_EDIT", `${t.title}: ${rDraft.roomId || "-"}`, {
         tourneyTitle: t.title,
       });
@@ -148,6 +150,7 @@ export default function TourneyItem({
         tier: mDraft.tier,
       };
       await setDoc(doc(db, "tournaments", String(t.id)), p, { merge: true });
+      await syncTeamTourneySnapshot({ ...t, ...p }).catch(() => {});
       await writeActivityHistory(actor, "TOURNEY", "MATCH_EDIT", `${p.title} (Tier ${p.tier} • ৳${p.fee})`, {
         tourneyTitle: p.title,
       });
@@ -468,6 +471,7 @@ export default function TourneyItem({
                   onClick={async () => {
                     const next = st === "Live" ? "Open" : "Live";
                     await setDoc(doc(db, "tournaments", String(t.id)), { status: next }, { merge: true });
+                    await syncTeamTourneySnapshot({ ...t, status: next }).catch(() => {});
                     await writeActivityHistory(actor, "TOURNEY", "STATUS_CHANGE", `${t.title} -> ${next}`, {
                       tourneyTitle: t.title,
                     });

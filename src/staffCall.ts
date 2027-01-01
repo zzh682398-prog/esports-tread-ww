@@ -22,6 +22,7 @@ export type GroupCallDoc = {
 export type RemotePeerMedia = {
   id: string;
   stream: MediaStream;
+  videoStream: MediaStream | null;
   hasVideo: boolean;
 };
 
@@ -39,6 +40,7 @@ const ICE: RTCConfiguration = {
   iceServers: [
     { urls: "stun:stun.l.google.com:19302" },
     { urls: "stun:stun1.l.google.com:19302" },
+    { urls: "stun:stun2.l.google.com:19302" },
   ],
 };
 
@@ -64,7 +66,7 @@ export const syncCallParticipant = async (
     {
       participants: {
         ...cur.participants,
-        [peerId]: { ...cur.participants[peerId], ...patch },
+        [peerId]: { ...cur.participants[peerId], ...patch, at: Date.now() },
       },
     },
     { merge: true }
@@ -102,17 +104,23 @@ export function createCallSession(
   onRemoteMedia?: (peers: RemotePeerMedia[]) => void
 ): CallSession {
   const peers = new Map<string, RTCPeerConnection>();
+  const videoSenders = new Map<string, RTCRtpSender>();
   const audios = new Map<string, HTMLAudioElement>();
   const peerVolumes = new Map<string, number>();
   const gainNodes = new Map<string, GainNode>();
-  const remoteStreams = new Map<string, MediaStream>();
+  const remoteAudioStreams = new Map<string, MediaStream>();
+  const remoteVideoTracks = new Map<string, MediaStreamTrack>();
+  const pendingIce = new Map<string, RTCIceCandidateInit[]>();
+  const sessionStartedAt = Date.now();
   let audioCtx: AudioContext | null = null;
   let currentVideoTrack: MediaStreamTrack | null = initialVideoTrack;
 
   const ensureAudioCtx = () => {
     if (audioCtx) return audioCtx;
     try {
-      const Ctx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      const Ctx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
       if (Ctx) audioCtx = new Ctx();
     } catch {
       audioCtx = null;
@@ -145,7 +153,6 @@ export function createCallSession(
     el.srcObject = stream;
 
     const initialVol = peerVolumes.get(otherId) ?? 1;
-    // Try Web Audio GainNode for smooth 0-200% boost; fall back to HTMLAudioElement.volume
     if (!gainNodes.has(otherId)) {
       try {
         const ctx = ensureAudioCtx();
@@ -173,26 +180,69 @@ export function createCallSession(
 
   const emitRemote = () => {
     if (!onRemoteMedia) return;
+    const allIds = new Set<string>([
+      ...Array.from(remoteAudioStreams.keys()),
+      ...Array.from(remoteVideoTracks.keys()),
+    ]);
     const list: RemotePeerMedia[] = [];
-    remoteStreams.forEach((stream, id) => {
-      const hasVideo = stream.getVideoTracks().some((t) => t.readyState === "live" && t.enabled);
-      list.push({ id, stream, hasVideo });
+    allIds.forEach((id) => {
+      const aStream = remoteAudioStreams.get(id) || new MediaStream();
+      const vTrack = remoteVideoTracks.get(id);
+      const hasLiveVideo = Boolean(vTrack && vTrack.readyState === "live" && vTrack.enabled);
+      list.push({
+        id,
+        stream: aStream,
+        videoStream: hasLiveVideo && vTrack ? new MediaStream([vTrack]) : null,
+        hasVideo: hasLiveVideo,
+      });
     });
     onRemoteMedia(list);
   };
 
+  const sendSignal = async (to: string, payload: Record<string, any>) => {
+    await addDoc(sigCol(scope), {
+      from: myId,
+      to,
+      ...payload,
+      at: Date.now(),
+    }).catch(() => {});
+  };
+
+  const findOrSaveVideoSender = (otherId: string, pc: RTCPeerConnection): RTCRtpSender | undefined => {
+    const cached = videoSenders.get(otherId);
+    if (cached && pc.getSenders().includes(cached)) return cached;
+    const byTrack = pc.getSenders().find((s) => s.track?.kind === "video");
+    if (byTrack) {
+      videoSenders.set(otherId, byTrack);
+      return byTrack;
+    }
+    const byTransceiver = pc
+      .getTransceivers()
+      .find((t) => t.sender && (t.receiver.track?.kind === "video" || t.sender.track?.kind === "video"));
+    if (byTransceiver?.sender) {
+      videoSenders.set(otherId, byTransceiver.sender);
+      return byTransceiver.sender;
+    }
+    return undefined;
+  };
+
   const renegotiate = async (otherId: string, pc: RTCPeerConnection) => {
     try {
+      if (pc.signalingState !== "stable") return;
       const offer = await pc.createOffer();
       await pc.setLocalDescription(offer);
-      await addDoc(sigCol(scope), {
-        from: myId,
-        to: otherId,
-        sdp: pc.localDescription?.toJSON(),
-        at: Date.now(),
-      });
+      await sendSignal(otherId, { sdp: pc.localDescription?.toJSON() });
     } catch {
-      // ignore closed pc races
+      // ignore transient closed pc races
+    }
+  };
+
+  const flushPendingIce = async (otherId: string, pc: RTCPeerConnection) => {
+    const queued = pendingIce.get(otherId);
+    if (!queued?.length || !pc.remoteDescription) return;
+    pendingIce.delete(otherId);
+    for (const cand of queued) {
+      await pc.addIceCandidate(new RTCIceCandidate(cand)).catch(() => {});
     }
   };
 
@@ -202,38 +252,45 @@ export function createCallSession(
 
     const pc = new RTCPeerConnection(ICE);
     audioStream.getAudioTracks().forEach((tr) => pc.addTrack(tr, audioStream));
-    if (currentVideoTrack) {
-      pc.addTrack(currentVideoTrack, new MediaStream([currentVideoTrack]));
+    if (currentVideoTrack && currentVideoTrack.readyState === "live") {
+      const sender = pc.addTrack(currentVideoTrack, new MediaStream([currentVideoTrack]));
+      videoSenders.set(otherId, sender);
     }
 
     pc.ontrack = (ev) => {
-      const stream = ev.streams[0] || new MediaStream([ev.track]);
-      remoteStreams.set(otherId, stream);
-      ev.track.onended = () => emitRemote();
-      ev.track.onmute = () => emitRemote();
-      ev.track.onunmute = () => emitRemote();
-
       if (ev.track.kind === "audio") {
-        attachAudioOutput(otherId, stream);
+        const aStream = remoteAudioStreams.get(otherId) || new MediaStream();
+        if (!aStream.getTracks().some((t) => t.id === ev.track.id)) {
+          aStream.addTrack(ev.track);
+        }
+        remoteAudioStreams.set(otherId, aStream);
+        attachAudioOutput(otherId, aStream);
+      } else if (ev.track.kind === "video") {
+        remoteVideoTracks.set(otherId, ev.track);
+        ev.track.onended = () => {
+          if (remoteVideoTracks.get(otherId)?.id === ev.track.id) {
+            remoteVideoTracks.delete(otherId);
+          }
+          emitRemote();
+        };
+        ev.track.onmute = () => emitRemote();
+        ev.track.onunmute = () => emitRemote();
       }
       emitRemote();
     };
 
     pc.onicecandidate = (ev) => {
       if (ev.candidate) {
-        addDoc(sigCol(scope), {
-          from: myId,
-          to: otherId,
-          candidate: ev.candidate.toJSON(),
-          at: Date.now(),
-        }).catch(() => {});
+        void sendSignal(otherId, { candidate: ev.candidate.toJSON() });
       }
     };
 
     pc.onconnectionstatechange = () => {
       if (pc.connectionState === "failed" || pc.connectionState === "closed") {
-        remoteStreams.delete(otherId);
+        remoteAudioStreams.delete(otherId);
+        remoteVideoTracks.delete(otherId);
         gainNodes.delete(otherId);
+        videoSenders.delete(otherId);
         emitRemote();
       }
     };
@@ -253,12 +310,15 @@ export function createCallSession(
   const replaceOrAddVideoTrack = async (track: MediaStreamTrack | null, ownerStream: MediaStream) => {
     currentVideoTrack = track;
     for (const [otherId, pc] of peers.entries()) {
-      const sender = pc.getSenders().find((s) => s.track?.kind === "video");
+      const sender = findOrSaveVideoSender(otherId, pc);
       if (sender) {
         await sender.replaceTrack(track).catch(() => {});
+        // Always ensure remote learns about active track change cleanly
+        if (track) await renegotiate(otherId, pc);
       } else if (track) {
         try {
-          pc.addTrack(track, ownerStream);
+          const added = pc.addTrack(track, ownerStream);
+          videoSenders.set(otherId, added);
           await renegotiate(otherId, pc);
         } catch {
           // ignore track errors on closing peer
@@ -290,25 +350,41 @@ export function createCallSession(
         const signal = ch.doc.data() as {
           to?: string;
           from?: string;
+          at?: number;
           sdp?: RTCSessionDescriptionInit;
           candidate?: RTCIceCandidateInit;
         };
         if (signal.to !== myId || !signal.from || signal.from === myId) continue;
+        // Skip stale leftover signals from previous crashed calls
+        if (signal.at && signal.at < sessionStartedAt - 25_000) {
+          await deleteDoc(ch.doc.ref).catch(() => {});
+          continue;
+        }
         const pc = makePc(signal.from);
+        const isPolite = myId.localeCompare(signal.from) < 0;
         try {
           if (signal.sdp) {
+            if (signal.sdp.type === "offer" && pc.signalingState !== "stable") {
+              if (!isPolite) {
+                await deleteDoc(ch.doc.ref).catch(() => {});
+                continue;
+              }
+              await pc.setLocalDescription({ type: "rollback" }).catch(() => {});
+            }
             await pc.setRemoteDescription(new RTCSessionDescription(signal.sdp));
+            await flushPendingIce(signal.from, pc);
             if (signal.sdp.type === "offer") {
               await pc.setLocalDescription(await pc.createAnswer());
-              await addDoc(sigCol(scope), {
-                from: myId,
-                to: signal.from,
-                sdp: pc.localDescription?.toJSON(),
-                at: Date.now(),
-              });
+              await sendSignal(signal.from, { sdp: pc.localDescription?.toJSON() });
             }
           } else if (signal.candidate) {
-            await pc.addIceCandidate(new RTCIceCandidate(signal.candidate)).catch(() => {});
+            if (pc.remoteDescription) {
+              await pc.addIceCandidate(new RTCIceCandidate(signal.candidate)).catch(() => {});
+            } else {
+              const list = pendingIce.get(signal.from) || [];
+              list.push(signal.candidate);
+              pendingIce.set(signal.from, list);
+            }
           }
         } catch {
           // ignore transient signaling race
@@ -332,6 +408,8 @@ export function createCallSession(
       unsub();
       peers.forEach((p) => p.close());
       peers.clear();
+      videoSenders.clear();
+      pendingIce.clear();
       audios.forEach((a) => {
         a.pause();
         a.srcObject = null;
@@ -340,7 +418,8 @@ export function createCallSession(
       audios.clear();
       gainNodes.clear();
       peerVolumes.clear();
-      remoteStreams.clear();
+      remoteAudioStreams.clear();
+      remoteVideoTracks.clear();
       audioCtx?.close().catch(() => {});
       audioCtx = null;
       audioStream.getTracks().forEach((t) => t.stop());
@@ -357,7 +436,8 @@ export const joinCallRoom = async (
   scope = "staffRoom",
   mode: CallMode = "audio",
   onRemoteMedia?: (peers: RemotePeerMedia[]) => void,
-  avatar = ""
+  avatar = "",
+  preCapturedScreen: MediaStream | null = null
 ) => {
   const audioStream = await navigator.mediaDevices
     .getUserMedia({
@@ -370,8 +450,8 @@ export const joinCallRoom = async (
     .catch(() => null);
   if (!audioStream) return null;
 
-  let videoStream: MediaStream | null = null;
-  if (mode === "video") {
+  let videoStream: MediaStream | null = preCapturedScreen;
+  if (!videoStream && mode === "video") {
     videoStream = await navigator.mediaDevices
       .getUserMedia({ video: { facingMode: "user", width: { ideal: 640 }, height: { ideal: 360 } } })
       .catch(() => null);
@@ -379,6 +459,7 @@ export const joinCallRoom = async (
 
   const videoTrack = videoStream?.getVideoTracks()[0] || null;
   const now = Date.now();
+  const isScreen = Boolean(preCapturedScreen && videoTrack);
   const nextParts: Record<string, CallPart> = {
     ...(cur.participants || {}),
     [peerId]: {
@@ -386,8 +467,8 @@ export const joinCallRoom = async (
       role,
       avatar: avatar || "",
       muted: false,
-      cameraOn: Boolean(videoTrack),
-      screenSharing: false,
+      cameraOn: Boolean(videoTrack && !isScreen),
+      screenSharing: isScreen,
       at: now,
     },
   };

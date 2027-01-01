@@ -77,10 +77,6 @@ export async function grantMatchCoins(
       at: Date.now(),
     });
     const text = `"${t.title}" ম্যাচ Completed! Slot #${s.slotNo} এর জন্য +${coins} Coins যুক্ত হয়েছে।`;
-    await setDoc(doc(db, "notifications", `coin_${t.id}_${s.slotNo}_${Date.now()}`), {
-      to: key,
-      text,
-    });
     await sendUserNotification({
       toKey: key,
       toName: s.leader || key,

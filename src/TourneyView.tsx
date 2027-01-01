@@ -17,7 +17,6 @@ import {
   approveTournament,
   deleteCompletedMatch,
   getPrizeSplitsEntries,
-  NotifList,
   notifyModsAndOwner,
   parsePrizePoolNumber,
   purgeExpiredCompletedTourneys,
@@ -31,6 +30,7 @@ import UserWalletAdjustCard from "./UserWalletAdjustCard";
 
 import { TIERS, TIER_THEME, type Tier } from "./tierTheme";
 import { fmtAuditDT, getCategoryStyle, humanizeAction } from "./historyPdf";
+import { syncSingleTeamRecordOnJoin } from "./teamTourneyHistory";
 
 type Flt = "all" | "free" | "paid" | "joined" | "history" | "points";
 type HistRow = { id: string; eventType?: string; tourneyTitle?: string; prizePool?: string; byName?: string; byEmail?: string; byRole?: string; at?: number };
@@ -49,7 +49,6 @@ const TS = TIER_THEME;
               const [list, setList] = useState<TieredTourney[]>([]);
                 const [teams, setTeams] = useState<Team[]>([]);
                   const [hist, setHist] = useState<HistRow[]>([]);
-                    const [notifs, setNotifs] = useState<{ id: string; text: string }[]>([]);
                       const [role, setRole] = useState<StaffRole>("user");
                         const [bal, setBal] = useState(0);
                           const [flt, setFlt] = useState<Flt>("all");
@@ -85,9 +84,8 @@ const [prizeDist, setPrizeDist] = useState<Record<string, string>>({});
                                                                                                   });
                                                                                                       const u2 = onSnapshot(collection(db, "teams"), (s) => setTeams(s.docs.map((d) => ({ id: safeId(d.id, d.data().id), ...d.data() }) as Team)));
                                                                                                           const u3 = onSnapshot(doc(db, "wallets", wKey), (s) => setBal(s.exists() ? Number(s.data().balance) || 0 : 0));
-                                                                                                              const u4 = onSnapshot(collection(db, "notifications"), (s) => setNotifs(s.docs.filter((d) => d.data().to === wKey).map((d) => ({ id: d.id, text: d.data().text }))));
                                                                                                                   const u5 = onSnapshot(collection(db, "tourneyHistory"), (s) => setHist(s.docs.map((d) => ({ id: d.id, ...d.data() } as HistRow)).sort((a, b) => (b.at || 0) - (a.at || 0)).slice(0, 60)));
-                                                                                                                      return () => { u1(); u2(); u3(); u4(); u5(); };
+                                                                                                                      return () => { u1(); u2(); u3(); u5(); };
                                                                                                                         }, [wKey, user]);
 
                                                                                                                           const logH = (ev: string, title: string, info: string) => addDoc(collection(db, "tourneyHistory"), { eventType: ev, tourneyTitle: title, prizePool: info, byName: user.name, byEmail: emailLow, byRole: role, at: Date.now() }).catch(() => {});
@@ -103,6 +101,7 @@ const [prizeDist, setPrizeDist] = useState<Record<string, string>>({});
                                                                                                                                                                   await setDoc(doc(db, "wallets", wKey), { balance: nb, user: user.name }, { merge: true });
                                                                                                                                                                       }
                                                                                                                                                                           await setDoc(doc(db, "tournaments", String(t.id)), { slots: [...cur, { slotNo: cur.length + 1, teamName, teamLogo, leader: user.name, walletKey: wKey, paidFee: t.fee, players, auto }] }, { merge: true });
+await syncSingleTeamRecordOnJoin({ ...t, slots: cur }, { slotNo: cur.length + 1, teamName, teamLogo, leader: user.name, paidFee: t.fee, players }).catch(() => {});
                                                                                                                                                                               await logH("JOIN_SLOT", t.title, `${teamName} (৳${t.fee})`);
                                                                                                                                                                                   setMsg(`"${teamName}" স্লট পেয়েছে!`);
                                                                                                                                                                                     };
@@ -171,7 +170,7 @@ const onCopy = async (lbl: string, v: string) => {
 
 const pendingApprovals = list.filter((t) => t.approvalStatus === "pending" || t.status === "Pending");
 const publicList = list.filter((t) => t.approvalStatus !== "pending" && t.approvalStatus !== "rejected" && t.status !== "Pending" && t.status !== "Rejected");
-const shown = publicList.filter((t) => (flt === "points" ? joined(t) : flt === "history" ? t.status === "Completed" : t.status === "Completed" ? false : flt === "free" ? t.fee <= 0 : flt === "paid" ? t.fee > 0 : flt === "joined" ? joined(t) : true) && (tierFlt === "all" || (t.tier || "C") === tierFlt));
+const shown = publicList.filter((t) => (flt === "points" ? (joined(t) || isStaff || isHost(t)) : flt === "history" ? t.status === "Completed" : t.status === "Completed" ? false : flt === "free" ? t.fee <= 0 : flt === "paid" ? t.fee > 0 : flt === "joined" ? joined(t) : true) && (tierFlt === "all" || (t.tier || "C") === tierFlt));
                                                                                                                                                                                                                                 const myHist = hist.filter((h) => h.eventType === "JOIN_SLOT" && ((h.byEmail && h.byEmail.toLowerCase() === emailLow) || (h.byName || "").toLowerCase() === me));
                                                                                                                                                                                                                                   const staffHist = hist.filter((h) => STAFF_EV.has(h.eventType || "") || ["owner", "moderator", "host"].includes((h.byRole || "").toLowerCase()));
                                                                                                                                                                                                                                     const av = String((user as any).photoURL || (user as any).avatar || user.name.slice(0, 1).toUpperCase());
@@ -303,7 +302,7 @@ const resolveBasePath = (ch: ChatChannel, id: string) => {
                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               {msg && <div style={{ color: "#39ff14", fontSize: 12, fontWeight: 700 }}>{msg}</div>}
                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       <TourneyDepositBox user={user} open={openDep} onClose={() => setOpenDep(false)} onInfo={setMsg} />
                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               {openDep && canAdj && <UserWalletAdjustCard user={user} onDone={setMsg} />}
-                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      <NotifList items={notifs} />
+                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      
 {openHost && <HostCreateForm f={f} setF={setF} hostTier={hostTier} setHostTier={setHostTier} hostPin={hostPin} setHostPin={setHostPin} prizeDist={prizeDist} setPrizeDist={setPrizeDist} needsApproval={!canAdj} onCreate={onCreate} />}
 {canAdj && pendingApprovals.length > 0 && (
   <div style={{ display: "grid", gap: 6, padding: 10, borderRadius: 13, background: "linear-gradient(155deg, rgba(250,204,21,0.12), rgba(15,23,42,0.92))", border: "1px solid rgba(250,204,21,0.45)" }}>
@@ -341,7 +340,15 @@ const resolveBasePath = (ch: ChatChannel, id: string) => {
 )}
                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       {mT && <ManualJoinForm t={mT} onClose={() => setMT(null)} onErr={setMsg} onConfirm={(team, players, logo) => joinSlot(mT, team, players, false, logo || "")} />}
 
-                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              {flt === "points" ? shown.map((t) => <TourneyPoints key={t.id} t={t} canView={joined(t)} isHost={isHost(t)} user={user} setMsg={setMsg} />) : (
+                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              {flt === "points" ? (
+  shown.length === 0 ? (
+    <div style={{ padding: 18, borderRadius: 13, background: "rgba(15,23,42,0.7)", border: "1px solid rgba(255,255,255,0.1)", color: "#94a3b8", fontSize: 12, textAlign: "center" }}>
+      🔒 শুধুমাত্র এই টুর্নামেন্টে স্লট নেওয়া প্লেয়ার এবং Host/Admin/Mod/Owner পয়েন্ট টেবিল দেখতে পারবেন।
+    </div>
+  ) : (
+    shown.map((t) => <TourneyPoints key={t.id} t={t} canView={joined(t) || isStaff} isHost={isHost(t)} user={user} setMsg={setMsg} />)
+  )
+) : (
                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         <>
                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     {shown.map((t) => (
                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   <div key={t.id} style={{ display: "grid", gap: 6 }}>
