@@ -30,6 +30,7 @@ import {
   X,
 } from "lucide-react";
 import { db } from "./firebase";
+import { useAuthGate } from "./AuthGate";
 import { ROLE_RING, type ChatMsg } from "./chatOverlayTypes";
 import {
   ChatUtilityBar,
@@ -181,6 +182,7 @@ export default function RealtimeChatBox({
   const [typing, setTyping] = useState<string[]>([]);
   const [queue, setQueue] = useState<ChatMsg[]>([]);
   const [errText, setErrText] = useState("");
+  const { requireAuth } = useAuthGate();
   const [themeId, setThemeId] = useState<ChatThemeId>(() => loadLocalChatTheme(meKey));
   const [plusOpen, setPlusOpen] = useState(false);
   const [pickerOpen, setPickerOpen] = useState(false);
@@ -395,6 +397,7 @@ export default function RealtimeChatBox({
     file?: { blob: Blob; url: string; name: string; kb: number } | null;
     retryMsg?: ChatMsg;
   }) => {
+    if (!requireAuth("Sign in or create an account to send messages.")) return;
     if (!canSend) return;
     setErrText("");
     const isRetry = Boolean(opts.retryMsg);

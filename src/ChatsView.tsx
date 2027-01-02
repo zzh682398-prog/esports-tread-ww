@@ -28,6 +28,7 @@ import {
   X,
 } from "lucide-react";
 import { db } from "./firebase";
+import { useAuthGate } from "./AuthGate";
 import type { UserAcc } from "./HomeView";
 import CallBar from "./CallBar";
 import RealtimeChatBox from "./RealtimeChatBox";
@@ -316,8 +317,9 @@ export default function ChatsView({ user }: { user: UserAcc }) {
   const [msgReqTarget, setMsgReqTarget] = useState<UserProfile | null>(null);
   const [msgReqIntro, setMsgReqIntro] = useState("");
 
-  const myKey = norm(user.email || user.username || user.name);
-  const mySafeKey = safeKeyOf(myKey);
+  const { isGuest, requireAuth } = useAuthGate();
+  const myKey = isGuest ? "" : norm(user.email || user.username || user.name);
+  const mySafeKey = safeKeyOf(myKey || "guest");
   const myProfile = users.find((u) => norm(u.email || u.docId) === myKey);
   const myPic = String(myProfile?.pic || myProfile?.avatar || "");
 
@@ -430,6 +432,7 @@ export default function ChatsView({ user }: { user: UserAcc }) {
   };
 
   const saveMyNote = async () => {
+    if (!requireAuth("Sign in or create an account to post a status note.")) return;
     if (noteSaving || !myKey) return;
     const clean = noteDraft.trim().slice(0, 42);
     setNoteSaving(true);
@@ -532,6 +535,7 @@ export default function ChatsView({ user }: { user: UserAcc }) {
     : [];
 
   const sendFriendReq = async (target: UserProfile) => {
+    if (!requireAuth("Sign in or create an account to send friend requests.")) return;
     try {
       const tk = userKey(target);
       const tn = String(target.name || target.docId);
@@ -584,6 +588,7 @@ export default function ChatsView({ user }: { user: UserAcc }) {
   };
 
   const sendMessageReq = async () => {
+    if (!requireAuth("Sign in or create an account to send message requests.")) return;
     if (!msgReqTarget) return;
     try {
       const tk = userKey(msgReqTarget);
@@ -651,6 +656,7 @@ export default function ChatsView({ user }: { user: UserAcc }) {
   };
 
   const createGroup = async () => {
+    if (!requireAuth("Sign in or create an account to create a group chat.")) return;
     if (grpCreating) return;
     const cleanName = grpName.trim();
     if (!cleanName) {

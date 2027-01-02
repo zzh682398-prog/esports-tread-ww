@@ -11,6 +11,7 @@ import {
 } from "firebase/firestore";
 import { Bell, CheckCheck, X } from "lucide-react";
 import { db } from "./firebase";
+import { useAuthGate } from "./AuthGate";
 import type { UserAcc } from "./HomeView.tsx";
 import { GameBox, SocialBox } from "./ProfileParts.tsx";
 import { TeamBox, type Member } from "./TeamBox.tsx";
@@ -47,10 +48,13 @@ export default function ProfileView({ user, onUpdateUser, onBack, onLogout }: Pr
   const [userNotifs, setUserNotifs] = useState<UserNotification[]>([]);
   const [broadcasts, setBroadcasts] = useState<BroadcastNotification[]>([]);
 
+  const { isGuest, openAuth } = useAuthGate();
   const myKey = norm(user.email || user.username || user.name);
-  const userRef = doc(db, "users", user.email.toLowerCase());
+  const safeEmail = norm(user.email);
+  const userRef = safeEmail ? doc(db, "users", safeEmail) : null;
 
   useEffect(() => {
+    if (isGuest || !userRef) return;
     getDoc(userRef)
       .then((snap) => {
         if (!snap.exists()) return;
@@ -67,11 +71,11 @@ export default function ProfileView({ user, onUpdateUser, onBack, onLogout }: Pr
     resolveStaffRole({ email: user.email, name: user.name })
       .then(setStaffRole)
       .catch(() => setStaffRole("user"));
-  }, [user.email]);
+  }, [user.email, isGuest]);
 
   // Listen to per-user notifications & global broadcasts
   useEffect(() => {
-    if (!myKey) return;
+    if (isGuest || !myKey) return;
     const u1 = onSnapshot(
       collection(db, "userNotifications"),
       (snap) => {
@@ -98,7 +102,63 @@ export default function ProfileView({ user, onUpdateUser, onBack, onLogout }: Pr
       u1();
       u2();
     };
-  }, [myKey, user.name]);
+  }, [isGuest, myKey, user.name]);
+
+  if (isGuest) {
+    return (
+      <div className="home-wrap">
+        <div
+          className="home-container"
+          style={{
+            minHeight: "65vh",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+          }}
+        >
+          <div
+            style={{
+              width: "min(410px, 100%)",
+              padding: "28px 22px",
+              borderRadius: 22,
+              background: "linear-gradient(165deg, #0b1411 0%, #050807 100%)",
+              border: "1px solid rgba(57,255,20,0.34)",
+              boxShadow: "0 20px 50px rgba(0,0,0,0.7)",
+              textAlign: "center",
+              display: "grid",
+              gap: 12,
+            }}
+          >
+            <div style={{ fontSize: 19, fontWeight: 900, color: "#39ff14", letterSpacing: "0.06em" }}>
+              ESPORT TREAD
+            </div>
+            <div style={{ fontSize: 15, fontWeight: 800, color: "#f8fafc" }}>
+              Guest Browsing Mode
+            </div>
+            <p style={{ margin: 0, fontSize: 12.5, color: "#94a3b8", lineHeight: 1.5 }}>
+              আপনি লগইন ছাড়াই সব টুর্নামেন্ট, পোল ও চ্যাট দেখতে পারবেন। জয়েন, পোল পিক, টিম বা প্রোফাইল ব্যবহার করতে Sign In অথবা Create Account করুন।
+            </p>
+            <button
+              type="button"
+              onClick={() => openAuth("Sign in or create an account to access your profile, wallet & team.")}
+              style={{
+                height: 46,
+                borderRadius: 12,
+                border: "none",
+                background: "linear-gradient(135deg, #39ff14 0%, #10b981 100%)",
+                color: "#031107",
+                fontSize: 14,
+                fontWeight: 900,
+                cursor: "pointer",
+              }}
+            >
+              Sign In / Create Account
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   const unreadIds = userNotifs.filter((n) => !n.read).map((n) => n.id);
   const unreadCount = unreadIds.length;
@@ -111,7 +171,7 @@ export default function ProfileView({ user, onUpdateUser, onBack, onLogout }: Pr
     r.onload = () => {
       if (typeof r.result === "string") {
         setPic(r.result);
-        setDoc(userRef, { pic: r.result }, { merge: true }).catch(() => {});
+        if (userRef) setDoc(userRef, { pic: r.result }, { merge: true }).catch(() => {});
       }
     };
     r.readAsDataURL(f);
@@ -133,6 +193,7 @@ export default function ProfileView({ user, onUpdateUser, onBack, onLogout }: Pr
       }
     }
 
+    if (!userRef) return;
     await setDoc(
       userRef,
       { name: cleanName, username: cleanUser, bio: bio.trim(), pic, email: user.email },

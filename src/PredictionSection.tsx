@@ -14,6 +14,7 @@ import {
 } from "lucide-react";
 import { formatCoins } from "./coinRules";
 import { auth, db } from "./firebase";
+import { useAuthGate } from "./AuthGate";
 import { autoDeleteExpiredPoll, logAudit, runModAction } from "./predictionAudit";
 import type { AuditEntry } from "./predictionAudit";
 import { calcPool, placePick, POLL_SLOTS } from "./predictionApi";
@@ -95,6 +96,7 @@ function calcEstReturn(
 }
 
 export default function PredictionSection({ wKey, userName, coins, canEdit }: Props) {
+  const { isGuest, requireAuth } = useAuthGate();
   const [polls, setPolls] = useState<Partial<Record<PollSlot, Poll & { autoDeleteAt?: number }>>>({});
   const [entriesByPoll, setEntriesByPoll] = useState<Record<PollSlot, EntryDoc[]>>({
     poll_1: [],
@@ -257,6 +259,7 @@ export default function PredictionSection({ wKey, userName, coins, canEdit }: Pr
   };
 
   const doPick = async (id: PollSlot) => {
+    if (!requireAuth("Sign in or create an account to place a poll pick.")) return;
     const val = Math.max(0, Math.floor(Number(amts[id]) || 0));
     const p = polls[id];
     if (busy || !p || val <= 0 || val > coins) return;
@@ -1073,14 +1076,17 @@ export default function PredictionSection({ wKey, userName, coins, canEdit }: Pr
                   />
                   <button
                     type="button"
-                    disabled={busy || val <= 0 || val > coins}
-                    onClick={() => setSlip(poll.id)}
+                    disabled={!isGuest && (busy || val <= 0 || val > coins)}
+                    onClick={() => {
+                      if (!requireAuth("Sign in or create an account to place a poll pick.")) return;
+                      setSlip(poll.id);
+                    }}
                     style={{
                       padding: "9px 15px",
                       borderRadius: 10,
                       border: "none",
-                      background: val > 0 && val <= coins ? selAccent : "rgba(255,255,255,0.1)",
-                      color: val > 0 && val <= coins ? "#050806" : "#64748b",
+                      background: isGuest || (val > 0 && val <= coins) ? selAccent : "rgba(255,255,255,0.1)",
+                      color: isGuest || (val > 0 && val <= coins) ? "#050806" : "#64748b",
                       fontSize: 12,
                       fontWeight: 900,
                       cursor: val > 0 && val <= coins ? "pointer" : "default",

@@ -4,6 +4,7 @@ import { collection, doc, getDoc, onSnapshot, query, setDoc, where } from "fireb
 import "./App.css";
 import { auth, db, isFirebaseConfigured } from "./firebase";
 import AuthView from "./AuthView";
+import { AuthGateContext, GUEST_USER, isGuestUser } from "./AuthGate";
 import HomeView, { type UserAcc } from "./HomeView";
 import ProfileView from "./ProfileView";
 import ChatsView from "./ChatsView";
@@ -51,6 +52,8 @@ export default function App() {
   const [tradingNote, setTradingNote] = useState("");
   const [editTrade, setEditTrade] = useState(false);
   const [tradeDraft, setTradeDraft] = useState("");
+  const [authOpen, setAuthOpen] = useState(false);
+  const [authReason, setAuthReason] = useState("");
 
   // Support popup & real-time notifications
   const [supportOpen, setSupportOpen] = useState(false);
@@ -289,24 +292,24 @@ export default function App() {
     );
   }
 
-  if (!currentUser) {
-    return (
-      <AuthView
-        users={users}
-        onRegister={(newUser) => {
-          setUsers([newUser, ...users]);
-          setCurrentUser(newUser);
-        }}
-        onLogin={(foundUser) => setCurrentUser(foundUser)}
-      />
-    );
-  }
+  const isGuest = isGuestUser(currentUser);
+  const effectiveUser = currentUser || GUEST_USER;
+  const openAuth = (reason?: string) => {
+    setAuthReason(reason || "Sign in or create an account to continue.");
+    setAuthOpen(true);
+  };
+  const requireAuth = (reason?: string) => {
+    if (!isGuest) return true;
+    openAuth(reason);
+    return false;
+  };
 
-  const isStaffUser = canSeeModTab(role);
+  const isStaffUser = !isGuest && canSeeModTab(role);
   const navItems = isStaffUser ? [...BASE_NAV, { key: "mod" as TabKey, label: "MOD" }] : BASE_NAV;
   const alertStyle = PRIORITY_STYLE[staffAlert?.priority || "normal"];
 
   return (
+    <AuthGateContext.Provider value={{ isGuest, openAuth, requireAuth }}>
     <div style={{ paddingBottom: 80 }}>
       <style>{`
         .section-heading, .nav-cards, .status-banner { display: none !important; }
@@ -473,12 +476,12 @@ export default function App() {
         </div>
       )}
 
-      {tab === "home" && <HomeView user={currentUser} onUpdateUser={updateUser} onLogout={handleLogout} />}
-      {tab === "tournament" && <TourneyView user={currentUser} />}
+      {tab === "home" && <HomeView user={effectiveUser} onUpdateUser={updateUser} onLogout={handleLogout} />}
+      {tab === "tournament" && <TourneyView user={effectiveUser} />}
       {tab === "trading" && (
         <TradingView
-          user={currentUser}
-          canEdit={canManagePolls(role)}
+          user={effectiveUser}
+          canEdit={!isGuest && canManagePolls(role)}
           tradingNote={tradingNote}
           editTrade={editTrade}
           tradeDraft={tradeDraft}
@@ -490,9 +493,9 @@ export default function App() {
           onSaveNote={saveTradingNote}
         />
       )}
-      {tab === "update" && <ChatsView user={currentUser} />}
-      {tab === "profile" && <ProfileView user={currentUser} onUpdateUser={updateUser} onLogout={handleLogout} />}
-      {tab === "mod" && isStaffUser && (
+      {tab === "update" && <ChatsView user={effectiveUser} />}
+      {tab === "profile" && <ProfileView user={effectiveUser} onUpdateUser={updateUser} onLogout={handleLogout} />}
+      {tab === "mod" && isStaffUser && currentUser && (
         <ModPanel
           user={currentUser}
           initialTab={modFocusTab}
@@ -506,7 +509,10 @@ export default function App() {
         <button
           type="button"
           className="support-fab"
-          onClick={() => setSupportOpen(true)}
+          onClick={() => {
+            if (!requireAuth("Sign in or create an account to contact Support.")) return;
+            setSupportOpen(true);
+          }}
           aria-label="Open Support"
         >
           <span className="support-fab-label">SUPPORT</span>
@@ -514,8 +520,25 @@ export default function App() {
         </button>
       )}
 
-      {supportOpen && (
+      {supportOpen && currentUser && (
         <SupportCenter user={currentUser} onClose={() => setSupportOpen(false)} />
+      )}
+
+      {authOpen && (
+        <AuthView
+          users={users}
+          reason={authReason}
+          onClose={() => setAuthOpen(false)}
+          onRegister={(newUser) => {
+            setUsers([newUser, ...users]);
+            setCurrentUser(newUser);
+            setAuthOpen(false);
+          }}
+          onLogin={(foundUser) => {
+            setCurrentUser(foundUser);
+            setAuthOpen(false);
+          }}
+        />
       )}
 
       <nav className="bottom-nav">
@@ -554,5 +577,6 @@ export default function App() {
         ))}
       </nav>
     </div>
+    </AuthGateContext.Provider>
   );
 }

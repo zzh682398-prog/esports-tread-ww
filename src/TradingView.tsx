@@ -3,6 +3,7 @@ import { doc, onSnapshot } from "firebase/firestore";
 import CoinRedeemModal from "./CoinRedeemModal";
 import { formatCoins } from "./coinRules";
 import { db } from "./firebase";
+import { useAuthGate } from "./AuthGate";
 import type { UserAcc } from "./HomeView";
 import PredictionSection from "./PredictionSection";
 import WalletTopPopup from "./WalletTopPopup";
@@ -31,9 +32,14 @@ export default function TradingView({
   const [msg, setMsg] = useState("");
   const [coins, setCoins] = useState(0);
   const [redeemOpen, setRedeemOpen] = useState(false);
-  const wKey = String(user.email || user.username || user.name || "").trim().toLowerCase();
+  const { isGuest, requireAuth } = useAuthGate();
+  const wKey = isGuest ? "" : String(user.email || user.username || user.name || "").trim().toLowerCase();
 
   useEffect(() => {
+    if (!wKey) {
+      setCoins(0);
+      return;
+    }
     const u = onSnapshot(doc(db, "coinWallets", wKey), (s) =>
       setCoins(s.exists() ? Number(s.data().coins) || 0 : 0)
     );
@@ -58,7 +64,10 @@ export default function TradingView({
           <div style={{ fontSize: 12, fontWeight: 800, color: "#cbd5e1" }}>REDEEM YOUR COIN</div>
           <button
             type="button"
-            onClick={() => setRedeemOpen(true)}
+            onClick={() => {
+              if (!requireAuth("Sign in or create an account to redeem coins.")) return;
+              setRedeemOpen(true);
+            }}
             style={{
               display: "flex",
               alignItems: "center",
