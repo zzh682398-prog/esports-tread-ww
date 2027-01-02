@@ -51,6 +51,7 @@ import {
   ChatIdleStage,
   ChatThemePickerModal,
   ChatThemeStyles,
+  ChatWallpaperLayer,
   ThemeMascot,
 } from "./ChatFrameArt";
 
@@ -721,21 +722,32 @@ export default function RealtimeChatBox({
         fullPage && <div />
       )}
 
-      {/* Messages Feed */}
+      {/* Full-Screen Animated Chat Stage + Crisp Messages Feed */}
       <div
-        ref={listRef}
         style={{
-          maxHeight: fullPage ? "100%" : 280,
-          minHeight: fullPage ? 120 : undefined,
-          overflowY: "auto",
-          display: "grid",
-          alignContent: "start",
-          gap: 16,
-          paddingTop: 14,
-          paddingRight: 2,
-          paddingBottom: 6,
+          position: "relative",
+          borderRadius: 16,
+          overflow: "hidden",
+          maxHeight: fullPage ? "100%" : 290,
+          minHeight: fullPage ? 120 : 140,
+          height: fullPage ? "100%" : undefined,
         }}
       >
+        <ChatWallpaperLayer theme={activeTheme} />
+        <div
+          ref={listRef}
+          style={{
+            position: "relative",
+            zIndex: 1,
+            height: fullPage ? "100%" : undefined,
+            maxHeight: fullPage ? "100%" : 290,
+            overflowY: "auto",
+            display: "grid",
+            alignContent: "start",
+            gap: 11,
+            padding: "10px 8px 8px",
+          }}
+        >
         {visible.map((m) => {
           if (m.role === "system" || m.senderKey === "system") {
             return (
@@ -800,6 +812,7 @@ export default function RealtimeChatBox({
                 onClick={() => !m.deleted && canSend && setPopupMsg(m)}
                 style={{
                   position: "relative",
+                  marginTop: msgTheme && !isImgOnly ? 16 : 0,
                   maxWidth: "83%",
                   padding: isImgOnly && !m.deleted ? "5px" : isVoiceOnly && !m.deleted ? "7px 8px" : "8px 11px",
                   borderRadius: mine ? "18px 18px 5px 18px" : "18px 18px 18px 5px",
@@ -820,8 +833,10 @@ export default function RealtimeChatBox({
                         ? mine
                           ? msgTheme.bubbleMineBorder
                           : msgTheme.bubbleOtherBorder
-                        : `1px solid ${mine ? "rgba(52,211,153,0.42)" : "rgba(255,255,255,0.1)"}`,
-                  boxShadow: msgTheme ? `${msgTheme.glow}, 0 6px 20px rgba(0,0,0,0.28)` : "0 6px 20px rgba(0,0,0,0.22)",
+                        : `1px solid ${mine ? "rgba(52,211,153,0.42)" : "rgba(255,255,255,0.12)"}`,
+                  backdropFilter: "blur(9px)",
+                  WebkitBackdropFilter: "blur(9px)",
+                  boxShadow: msgTheme ? `${msgTheme.glow}, 0 6px 20px rgba(0,0,0,0.34)` : "0 6px 20px rgba(0,0,0,0.28)",
                   cursor: !m.deleted && canSend ? "pointer" : "default",
                   display: "grid",
                   gap: 5,
@@ -829,17 +844,20 @@ export default function RealtimeChatBox({
               >
                 {msgTheme && !isImgOnly && <ChatBubbleDecor theme={msgTheme} mine={mine} />}
                 {m.replyTo && (!m.deleted || canSeeDeleted) && (
-                  <div style={{ fontSize: 9.5, borderLeft: "2.5px solid #34d399", paddingLeft: 6, color: "#a7f3d0", opacity: 0.9 }}>
+                  <div style={{ position: "relative", zIndex: 1, fontSize: 9.5, borderLeft: "2.5px solid #34d399", paddingLeft: 6, color: "#a7f3d0", opacity: 0.92 }}>
                     <b>{m.replyTo.sender}:</b> {m.replyTo.text}
                   </div>
                 )}
 
                 {(!isImgOnly || m.deleted) && (
-                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, fontSize: 9.5 }}>
-                    <b style={{ color: mine ? "#6ee7b7" : m.role === "owner" ? "#fde047" : "#f8fafc" }}>
-                      {m.sender} {m.role && m.role !== "user" ? `[${m.role.toUpperCase()}]` : ""}
+                  <div style={{ position: "relative", zIndex: 1, display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, fontSize: 9.5 }}>
+                    <b style={{ display: "inline-flex", alignItems: "center", gap: 5, color: msgTheme ? msgTheme.textAccent : mine ? "#6ee7b7" : m.role === "owner" ? "#fde047" : "#f8fafc" }}>
+                      {msgTheme && <ThemeMascot id={msgTheme.id} size={15} />}
+                      <span>
+                        {m.sender} {m.role && m.role !== "user" ? `[${m.role.toUpperCase()}]` : ""}
+                      </span>
                     </b>
-                    <span style={{ color: "#94a3b8", fontSize: 8.8 }}>
+                    <span style={{ color: "#cbd5e1", fontSize: 8.8, opacity: 0.86, whiteSpace: "nowrap" }}>
                       {fmtDT(m.at)}
                       {m.edited ? " · edited" : ""}
                     </span>
@@ -944,14 +962,14 @@ export default function RealtimeChatBox({
                       />
                     )}
                     {m.text && (
-                      <div style={{ fontSize: 12.2, lineHeight: 1.48, color: "#f8fafc", wordBreak: "break-word", whiteSpace: "pre-wrap" }}>
+                      <div style={{ position: "relative", zIndex: 1, fontSize: 12.2, lineHeight: 1.48, color: "#f8fafc", wordBreak: "break-word", whiteSpace: "pre-wrap" }}>
                         {m.text}
                       </div>
                     )}
                   </>
                 )}
 
-                <div style={{ display: "flex", gap: 5, flexWrap: "wrap", alignItems: "center", justifyContent: mine ? "flex-end" : "flex-start" }}>
+                <div style={{ position: "relative", zIndex: 1, display: "flex", gap: 5, flexWrap: "wrap", alignItems: "center", justifyContent: mine ? "flex-end" : "flex-start" }}>
                   {EMOJIS.map(
                     (e) =>
                       (m.reactions?.[e]?.length || 0) > 0 && (
@@ -1010,6 +1028,7 @@ export default function RealtimeChatBox({
             </div>
           );
         })}
+        </div>
       </div>
 
       <ImageLightbox url={lightboxUrl} onClose={() => setLightboxUrl("")} />
@@ -1395,7 +1414,7 @@ export default function RealtimeChatBox({
                   position: "relative",
                   flex: 1,
                   minWidth: 0,
-                  height: 38,
+                  height: 42,
                   borderRadius: 999,
                   background: activeTheme.inputBg,
                   border: activeTheme.inputBorder,
